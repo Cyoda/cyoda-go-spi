@@ -25,6 +25,20 @@ MAINTAINING.md.
   `Entity/GetVersionMetadata/TransitionPerVersion`,
   `Entity/GetVersionMetadata/TombstoneTransitionEmpty` and
   `Entity/OneVersionPerTx/TransitionIsLastWrite`.
+- **Entity data is the client's data only, and an as-at read after a delete
+  is not-found.** An entity's `Data` may hold a top-level `_meta` field; an
+  implementor stores and returns it unchanged on every read and keeps its
+  own metadata out of `Data`. `GetAsAt` at an instant after the entity's
+  delete returns `ErrNotFound`. Breaking because the new conformance cases
+  fail on an implementor that does either (notified:
+  cyoda/cyoda-go-cassandra#125). Conformance:
+  `Entity/DataFieldNamedMetaRoundTrips` and `Entity/GetAsAt/AfterDelete`.
+- **The filter kernel's meta-path vocabulary is exactly `MetaFieldNames()`.**
+  A `SourceMeta` path in a `Filter` is one of `id`, `state`, `creationDate`,
+  `lastUpdateTime`, `transitionForLatestSave` and `transactionId`; the
+  storage-key spellings (`entity_id`, `version`, `created_at`, `updated_at`,
+  `model_name`, `model_version`, `change_type`, `transaction_id`) are no
+  longer recognised. Migration: build meta filters from the six names.
 
 ## [0.9.1] - 2026-11-24
 

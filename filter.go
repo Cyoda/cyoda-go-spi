@@ -141,9 +141,9 @@ type Filter struct {
 	// form no resolver serves. This grammar and these two parse helpers are
 	// for Source=SourceData; a Source=SourceMeta Path is not a data path at
 	// all — it names one of a closed set of canonical meta field names
-	// directly (a superset of [MetaFieldNames] that also carries storage-key
-	// aliases such as "entity_id"), and spi.Prepare rejects a Path that is
-	// empty or outside that set the same way (ErrUnevaluableLeaf).
+	// directly (exactly [MetaFieldNames]; a storage column name such as
+	// "entity_id" is not one), and spi.Prepare rejects a Path that is empty or
+	// outside that set the same way (ErrUnevaluableLeaf).
 	//
 	// # Rejection is mandatory
 	//

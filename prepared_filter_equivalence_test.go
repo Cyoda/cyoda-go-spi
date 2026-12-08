@@ -209,7 +209,7 @@ var genDeclared = [][]DataType{
 
 var genDataPaths = []string{"name", "qty", "price", "flag", "uid", "when", "missing", "nested.inner"}
 
-var genMetaPaths = []string{"state", "id", "creationDate", "lastUpdateTime", "transactionId", "version", "change_type"}
+var genMetaPaths = []string{"state", "id", "creationDate", "lastUpdateTime", "transactionId", "transitionForLatestSave"}
 
 var genOperands = []string{
 	"Alice", "alice", "ALICE", "Bob", "", "A%", "A.*", "a.*e", "%ice",

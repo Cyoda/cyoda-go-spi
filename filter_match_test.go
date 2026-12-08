@@ -315,9 +315,8 @@ func TestPrepare_MetaOtherFields(t *testing.T) {
 		val  any
 		want bool
 	}{
-		{"entity_id match", "entity_id", "ent-1", true},
-		{"entity_id miss", "entity_id", "ent-2", false},
-		{"change_type match", "change_type", "UPDATED", true},
+		{"id match", "id", "ent-1", true},
+		{"id miss", "id", "ent-2", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

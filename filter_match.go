@@ -84,34 +84,17 @@ func valuesToStrings(vs []any) []string {
 	return out
 }
 
-// extractFilterMetaValue mirrors the sqlite plugin's extractMetaValue keyset
-// (plugins/sqlite/post_filter.go). Keep this list in sync with that file —
-// the two must agree on which meta paths are valid for a Filter.
+// extractFilterMetaValue resolves a SourceMeta Filter path against meta. Its
+// cases are exactly the canonical meta field names ([MetaFieldNames]): the one
+// meta vocabulary below the API. A backend's storage spelling of a field (a
+// column name such as entity_id or created_at) is not a meta path, and a path
+// outside these names is not found.
 func extractFilterMetaValue(path string, meta EntityMeta) (any, bool) {
 	switch path {
-	case "entity_id":
+	case "id":
 		return meta.ID, true
 	case "state":
 		return meta.State, true
-	case "version":
-		return meta.Version, true
-	case "created_at":
-		return timeToMicro(meta.CreationDate), true
-	case "updated_at":
-		return timeToMicro(meta.LastModifiedDate), true
-	case "model_name":
-		return meta.ModelRef.EntityName, true
-	case "model_version":
-		return meta.ModelRef.ModelVersion, true
-	case "change_type":
-		return meta.ChangeType, true
-	case "transaction_id":
-		return meta.TransactionID, true
-	// Canonical client-name vocabulary (additive). Keep the storage-key
-	// cases above in sync with plugins/sqlite/post_filter.go — these
-	// cases are the client-facing names used by domain-layer Filter building.
-	case "id":
-		return meta.ID, true
 	case "creationDate":
 		return meta.CreationDate, true // time.Time (temporal)
 	case "lastUpdateTime":
@@ -142,14 +125,13 @@ func isRecognizedMetaPath(path string) bool {
 }
 
 // timeToMicro converts a time.Time to microseconds since Unix epoch.
-// Mirrors plugins/sqlite/post_filter.go timeToMicro.
 //
 // The t.IsZero() guard is intentional: a zero time.Time is year 1
 // (0001-01-01 UTC), which UnixMicro() reports as a very large negative
-// number (~-62,135,596,800,000,000), not 0. Without the guard, ordering
-// ops against created_at/updated_at on a zero-time entity would silently
-// classify it as "much earlier than any valid timestamp" rather than
-// "unset/sentinel zero". The sqlite plugin handles this the same way.
+// number (~-62,135,596,800,000,000), not 0. Without the guard, ordering on
+// creationDate/lastUpdateTime of a zero-time entity would silently classify
+// it as "much earlier than any valid timestamp" rather than "unset/sentinel
+// zero".
 func timeToMicro(t time.Time) int64 {
 	if t.IsZero() {
 		return 0

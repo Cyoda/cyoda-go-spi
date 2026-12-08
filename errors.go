@@ -291,10 +291,8 @@ var ErrInvalidFilterPath = errors.New("invalid filter path")
 // sentinel), an operand that parses into none of the leaf's declared types
 // (including an empty/nil declared set), a SourceData leaf whose Path is
 // empty or falls outside the documented path grammar, a SourceMeta leaf
-// whose Path is empty or is not one of the names extractFilterMetaValue
-// recognizes (the plugin-facing meta keyset — broader than the client-facing
-// [MetaFieldNames] vocabulary, since it also carries the storage-key aliases
-// e.g. "entity_id", "created_at"), a pattern operand (LIKE / MATCHES_PATTERN)
+// whose Path is empty or is not one of the [MetaFieldNames] (a storage
+// column name such as "entity_id" or "created_at" is not), a pattern operand (LIKE / MATCHES_PATTERN)
 // that will not compile, or an unsupported operator.
 //
 // It also covers a malformed [FilterNot] node: one whose Children is not

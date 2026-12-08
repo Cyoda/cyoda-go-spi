@@ -67,12 +67,22 @@ func TestPrepare_TemporalMeta_ZeroTimeExcluded(t *testing.T) {
 	}
 }
 
-func TestExtractFilterMetaValue_CanonicalKeys(t *testing.T) {
+// TestExtractFilterMetaValue_VocabularyIsMetaFieldNames pins that the meta
+// names a Filter may use are exactly [MetaFieldNames]: every canonical name
+// resolves, and a storage column name (entity_id, created_at, …) does not.
+// Below the API there is one meta vocabulary; a storage spelling a backend
+// happens to use is not a second one.
+func TestExtractFilterMetaValue_VocabularyIsMetaFieldNames(t *testing.T) {
 	meta := EntityMeta{ID: "e1", State: "S", TransitionForLatestSave: "t",
 		TransactionID: "tx", CreationDate: time.Unix(1, 0)}
-	for _, k := range []string{"id", "state", "transitionForLatestSave", "transactionId", "creationDate", "lastUpdateTime"} {
+	for _, k := range MetaFieldNames() {
 		if _, ok := extractFilterMetaValue(k, meta); !ok {
 			t.Errorf("extractFilterMetaValue(%q) not found", k)
+		}
+	}
+	for _, k := range []string{"entity_id", "version", "created_at", "updated_at", "model_name", "model_version", "change_type", "transaction_id"} {
+		if _, ok := extractFilterMetaValue(k, meta); ok {
+			t.Errorf("extractFilterMetaValue(%q) found; a storage name is not a meta field name", k)
 		}
 	}
 }

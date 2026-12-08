@@ -50,13 +50,13 @@ func runEntitySuite(t *testing.T, h Harness, tracker *skipTracker) {
 	runSubtest(t, h, tracker, "GetVersionMetadata/CommittedOnlyInTx", testEntityVersionMetadataCommittedOnlyInTx)
 	runSubtest(t, h, tracker, "Count/InTxBufferShapes", testEntityCountInTxBufferShapes)
 	runSubtest(t, h, tracker, "JSONFidelity/DeepNesting", testEntityJSONFidelity)
+	runSubtest(t, h, tracker, "DataFieldNamedMetaRoundTrips", testEntityDataFieldNamedMetaRoundTrips)
 
 	// Temporal group (Task 5)
 	runSubtest(t, h, tracker, "GetAsAt/Historical", testEntityGetAsAtHistorical)
 	runSubtest(t, h, tracker, "GetAsAt/FullMetaPopulated", testEntityGetAsAtMeta)
 	runSubtest(t, h, tracker, "GetAsAt/BeforeAnyWrite", testEntityGetAsAtBefore)
 	runSubtest(t, h, tracker, "GetAsAt/AfterDelete", testEntityGetAsAtAfterDelete)
-	runSubtest(t, h, tracker, "DataFieldNamedMetaRoundTrips", testEntityDataFieldNamedMetaRoundTrips)
 	runSubtest(t, h, tracker, "GetAsAt/CommittedOnlyInTx", testEntityGetAsAtCommittedOnlyInTx)
 	runSubtest(t, h, tracker, "GetVersionMetadata/Ordering", testEntityVersionMetadataOrdering)
 	runSubtest(t, h, tracker, "GetVersionMetadata/TransitionPerVersion", testEntityVersionMetadataTransitionPerVersion)
@@ -3132,6 +3132,7 @@ func testEntityDataFieldNamedMetaRoundTrips(t *testing.T, h Harness) {
 	require.Len(t, page, 1, "the entity must be listed")
 	require.Equal(t, id, page[0].Meta.ID)
 	require.JSONEq(t, data, string(page[0].Data), "GetPage must return the data unchanged")
+	require.Equal(t, "approved", page[0].Meta.State, "GetPage must report the entity's own state")
 
 	counts, err := es.CountByState(ctx, mref, nil, nil)
 	require.NoError(t, err)
@@ -3142,6 +3143,7 @@ func testEntityDataFieldNamedMetaRoundTrips(t *testing.T, h Harness) {
 	require.NotNil(t, v)
 	require.NotNil(t, v.Entity)
 	require.JSONEq(t, data, string(v.Entity.Data), "GetVersionByTransaction must return the data unchanged")
+	require.Equal(t, "approved", v.Entity.Meta.State, "GetVersionByTransaction must report the entity's own state")
 }
 
 // testEntityGetAsAtAfterDelete: GetAsAt at an instant after the entity was
@@ -3153,8 +3155,9 @@ func testEntityGetAsAtAfterDelete(t *testing.T, h Harness) {
 		EnsureLockedModel(t, h.Factory, ctx, spi.ModelRef{EntityName: "m-asat-del", ModelVersion: "1"})
 		id := newID()
 		withTx(t, h, ctx, func(txCtx context.Context) {
-			es, _ := h.Factory.EntityStore(txCtx)
-			_, err := es.Save(txCtx, newEntity(t, "m-asat-del", id, map[string]any{"v": 1}))
+			es, err := h.Factory.EntityStore(txCtx)
+			require.NoError(t, err)
+			_, err = es.Save(txCtx, newEntity(t, "m-asat-del", id, map[string]any{"v": 1}))
 			require.NoError(t, err)
 		})
 		h.AdvanceClock(1 * time.Millisecond)
@@ -3163,18 +3166,21 @@ func testEntityGetAsAtAfterDelete(t *testing.T, h Harness) {
 
 		if deleteInTx {
 			withTx(t, h, ctx, func(txCtx context.Context) {
-				es, _ := h.Factory.EntityStore(txCtx)
+				es, err := h.Factory.EntityStore(txCtx)
+				require.NoError(t, err)
 				require.NoError(t, es.Delete(txCtx, id))
 			})
 		} else {
-			es, _ := h.Factory.EntityStore(ctx)
+			es, err := h.Factory.EntityStore(ctx)
+			require.NoError(t, err)
 			require.NoError(t, es.Delete(ctx, id))
 		}
 		h.AdvanceClock(1 * time.Millisecond)
 		t2 := h.Now().UTC()
 		h.AdvanceClock(1 * time.Millisecond)
 
-		es, _ := h.Factory.EntityStore(ctx)
+		es, err := h.Factory.EntityStore(ctx)
+		require.NoError(t, err)
 		got, err := es.GetAsAt(ctx, id, t1)
 		require.NoError(t, err)
 		require.Equal(t, id, got.Meta.ID)

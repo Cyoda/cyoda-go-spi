@@ -55,6 +55,8 @@ func runEntitySuite(t *testing.T, h Harness, tracker *skipTracker) {
 	runSubtest(t, h, tracker, "GetAsAt/Historical", testEntityGetAsAtHistorical)
 	runSubtest(t, h, tracker, "GetAsAt/FullMetaPopulated", testEntityGetAsAtMeta)
 	runSubtest(t, h, tracker, "GetAsAt/BeforeAnyWrite", testEntityGetAsAtBefore)
+	runSubtest(t, h, tracker, "GetAsAt/AfterDelete", testEntityGetAsAtAfterDelete)
+	runSubtest(t, h, tracker, "DataFieldNamedMetaRoundTrips", testEntityDataFieldNamedMetaRoundTrips)
 	runSubtest(t, h, tracker, "GetAsAt/CommittedOnlyInTx", testEntityGetAsAtCommittedOnlyInTx)
 	runSubtest(t, h, tracker, "GetVersionMetadata/Ordering", testEntityVersionMetadataOrdering)
 	runSubtest(t, h, tracker, "GetVersionMetadata/TransitionPerVersion", testEntityVersionMetadataTransitionPerVersion)
@@ -3075,4 +3077,112 @@ func testEntityVersionMetadataTombstoneTransitionEmpty(t *testing.T, h Harness) 
 		})
 		requireTombstoneEmpty(t, ctx, id, true)
 	})
+}
+
+// testEntityDataFieldNamedMetaRoundTrips: an entity whose own data has a
+// top-level field named "_meta" keeps it, and that field never stands in for
+// the platform's metadata (state, deleted) on any read path.
+func testEntityDataFieldNamedMetaRoundTrips(t *testing.T, h Harness) {
+	ctx := tenantContext(h.NewTenant())
+	mref := spi.ModelRef{EntityName: "m-datameta", ModelVersion: "1"}
+	EnsureLockedModel(t, h.Factory, ctx, mref)
+	id := newID()
+	data := `{"_meta":{"state":"X","deleted":true,"k":1},"a":1}`
+
+	e := newEntity(t, "m-datameta", id, nil)
+	e.Data = []byte(data)
+	e.Meta.State = "approved"
+
+	tm, err := h.Factory.TransactionManager(ctx)
+	require.NoError(t, err)
+	txID, txCtx, err := tm.Begin(ctx)
+	require.NoError(t, err)
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tm.Rollback(txCtx, txID)
+		}
+	}()
+	txEs, err := h.Factory.EntityStore(txCtx)
+	require.NoError(t, err)
+	_, err = txEs.Save(txCtx, e)
+	require.NoError(t, err)
+	require.NoError(t, tm.Commit(txCtx, txID))
+	committed = true
+
+	h.AdvanceClock(1 * time.Millisecond)
+	asAt := h.Now().UTC()
+	h.AdvanceClock(1 * time.Millisecond)
+
+	es, err := h.Factory.EntityStore(ctx)
+	require.NoError(t, err)
+
+	got, err := es.Get(ctx, id)
+	require.NoError(t, err)
+	require.JSONEq(t, data, string(got.Data), "Get must return the data unchanged")
+	require.Equal(t, "approved", got.Meta.State)
+
+	got, err = es.GetAsAt(ctx, id, asAt)
+	require.NoError(t, err)
+	require.JSONEq(t, data, string(got.Data), "GetAsAt must return the data unchanged")
+	require.Equal(t, "approved", got.Meta.State)
+
+	page, err := es.GetPage(ctx, mref, 10, 0, nil)
+	require.NoError(t, err)
+	require.Len(t, page, 1, "the entity must be listed")
+	require.Equal(t, id, page[0].Meta.ID)
+	require.JSONEq(t, data, string(page[0].Data), "GetPage must return the data unchanged")
+
+	counts, err := es.CountByState(ctx, mref, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, map[string]int64{"approved": 1}, counts)
+
+	v, err := es.GetVersionByTransaction(ctx, id, txID)
+	require.NoError(t, err)
+	require.NotNil(t, v)
+	require.NotNil(t, v.Entity)
+	require.JSONEq(t, data, string(v.Entity.Data), "GetVersionByTransaction must return the data unchanged")
+}
+
+// testEntityGetAsAtAfterDelete: GetAsAt at an instant after the entity was
+// deleted is ErrNotFound, whether the delete ran outside or inside a
+// transaction; at an instant before the delete it still returns the entity.
+func testEntityGetAsAtAfterDelete(t *testing.T, h Harness) {
+	run := func(t *testing.T, deleteInTx bool) {
+		ctx := tenantContext(h.NewTenant())
+		EnsureLockedModel(t, h.Factory, ctx, spi.ModelRef{EntityName: "m-asat-del", ModelVersion: "1"})
+		id := newID()
+		withTx(t, h, ctx, func(txCtx context.Context) {
+			es, _ := h.Factory.EntityStore(txCtx)
+			_, err := es.Save(txCtx, newEntity(t, "m-asat-del", id, map[string]any{"v": 1}))
+			require.NoError(t, err)
+		})
+		h.AdvanceClock(1 * time.Millisecond)
+		t1 := h.Now().UTC()
+		h.AdvanceClock(1 * time.Millisecond)
+
+		if deleteInTx {
+			withTx(t, h, ctx, func(txCtx context.Context) {
+				es, _ := h.Factory.EntityStore(txCtx)
+				require.NoError(t, es.Delete(txCtx, id))
+			})
+		} else {
+			es, _ := h.Factory.EntityStore(ctx)
+			require.NoError(t, es.Delete(ctx, id))
+		}
+		h.AdvanceClock(1 * time.Millisecond)
+		t2 := h.Now().UTC()
+		h.AdvanceClock(1 * time.Millisecond)
+
+		es, _ := h.Factory.EntityStore(ctx)
+		got, err := es.GetAsAt(ctx, id, t1)
+		require.NoError(t, err)
+		require.Equal(t, id, got.Meta.ID)
+		require.Contains(t, string(got.Data), `"v":1`)
+
+		_, err = es.GetAsAt(ctx, id, t2)
+		require.ErrorIs(t, err, spi.ErrNotFound, "GetAsAt after the delete must be not-found")
+	}
+	t.Run("NonTx", func(t *testing.T) { run(t, false) })
+	t.Run("InTx", func(t *testing.T) { run(t, true) })
 }

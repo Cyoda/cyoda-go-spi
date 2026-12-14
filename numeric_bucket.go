@@ -7,9 +7,11 @@ import "math/big"
 // Cloud ParsedCondition (PolymorphicNumberConversions.kt).
 //
 //   - Value is the (possibly rounded / folded) operand for this type bucket.
-//     For int-family branches it is the folded integer as a scale-0 Decimal;
-//     for decimal-family branches it is the decimal operand, rounded only when
-//     the bucket requires it.
+//     For int-family branches it is a whole number with scale <= 0, not
+//     normalised to scale 0: 1e2000000000 keeps its scale of -2000000000. For
+//     decimal-family branches it is the decimal operand, rounded only when the
+//     bucket requires it. Render either with [Decimal.ExponentString], never by
+//     expanding it into digits.
 //   - When NotNull is true the branch is a bare existence test (Op is
 //     FilterNotNull) and Value is meaningless — the operand fell outside the
 //     type's magnitude range in a direction where "is present" is the correct

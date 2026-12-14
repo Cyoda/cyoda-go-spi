@@ -40,9 +40,20 @@ const (
 // differently from the re-check. Everything in it is a copy: changing it does
 // not change the filter.
 //
-// Each family of stored value (number, temporal text, other text, boolean) is
-// compared with its own conditions only, and the leaf matches when any of
-// them matches. A family with no condition here matches no row.
+// A stored value is a number, text or a boolean, and is tested only against
+// the conditions of its own family. The leaf matches when any of them matches;
+// a family with no condition here matches no row.
+//
+//   - A number is tested against Numeric, or NumericRange.
+//   - Text is tested against Temporal and the text conditions in Others
+//     together, or TemporalRanges and StringRange together. A temporal
+//     condition or range applies only to stored text whose own temporal type
+//     equals its Type: a ZonedDateTime condition does not match a stored
+//     "2024-01-01", which is a LocalDate. A String condition or range applies
+//     to all stored text, also text that reads as a date: "abc" under LT on a
+//     field declared ZonedDateTime and String has no temporal condition, and
+//     matches a stored "2024-01-01T00:00:00Z".
+//   - A boolean is tested against the Boolean condition in Others.
 type LeafView struct {
 	Kind   LeafKind
 	Op     FilterOp

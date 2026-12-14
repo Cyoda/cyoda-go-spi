@@ -1,6 +1,7 @@
 package spi
 
 import (
+	"encoding/json"
 	"math/big"
 	"strings"
 	"testing"
@@ -96,6 +97,28 @@ func TestLimitNumericCondition(t *testing.T) {
 			}
 			if int(got.Value.Scale()) > lim.FractionDigits {
 				t.Errorf("value has scale %d, over the limit %d", got.Value.Scale(), lim.FractionDigits)
+			}
+		})
+	}
+}
+
+// A presence test among the numeric conditions of a leaf has no operand to
+// limit: every admitted present number satisfies it. The conditions come from
+// a plan, as a renderer gets them.
+func TestLimitNumericCondition_PresenceTestIsAlways(t *testing.T) {
+	lim := NumericLimits{IntegerDigits: 131072, FractionDigits: 16383}
+	for name, f := range map[string]Filter{
+		"below a too-large operand": dataLeaf(FilterLt, json.Number("1e400"), Double),
+		"above a too-small operand": dataLeaf(FilterGte, json.Number("-1e400"), Integer),
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := planLeaf(t, f)
+			if len(v.Numeric) != 1 || !v.Numeric[0].NotNull {
+				t.Fatalf("Numeric = %+v, want one NotNull condition", v.Numeric)
+			}
+			got := LimitNumericCondition(v.Numeric[0].Op, v.Numeric[0].Value, lim)
+			if got.Outcome != NumericAlways {
+				t.Errorf("got %+v, want NumericAlways", got)
 			}
 		})
 	}

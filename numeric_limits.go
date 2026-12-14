@@ -31,8 +31,10 @@ type LimitedCondition struct {
 // [NumericSubCondition], or one side of a [NumericRange] (FilterGt or FilterGte
 // with Lo, FilterLt or FilterLte with Hi).
 //
-// op is one of the six comparison ops. The rewrite relies on every stored
-// number being within lim; the caller guarantees that.
+// op is one of the six comparison ops, or FilterNotNull as a
+// [NumericSubCondition] with NotNull set carries it: that condition has no
+// operand, so the outcome is NumericAlways and v is ignored. The rewrite relies
+// on every stored number being within lim; the caller guarantees that.
 //
 //   - An operand with more fractional digits than lim equals no stored number.
 //     For an ordering op it is replaced by its neighbour at lim's scale: the
@@ -45,6 +47,9 @@ type LimitedCondition struct {
 // Value has its trailing zeros stripped, so [Decimal.ExponentString] writes it
 // with a scale within lim.
 func LimitNumericCondition(op FilterOp, v Decimal, lim NumericLimits) LimitedCondition {
+	if op == FilterNotNull {
+		return decidedCondition(true)
+	}
 	v = v.StripTrailingZeros()
 	if int64(v.Scale()) > int64(lim.FractionDigits) {
 		if !isComparingOp(op) {

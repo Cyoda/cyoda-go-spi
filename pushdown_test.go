@@ -333,6 +333,77 @@ func TestPlanPushdown_LeafView(t *testing.T) {
 	})
 }
 
+// Stored text is one family: the temporal conditions and Others both apply to
+// it. Each row states the view and the kernel's answers for the same leaf.
+func TestPlanPushdown_LeafView_TextIsOneFamily(t *testing.T) {
+	const instant = `{"n":"2024-01-01T00:00:00Z"}`
+	const date = `{"n":"2024-01-01"}`
+	cases := []struct {
+		name     string
+		filter   Filter
+		temporal int // conditions or ranges in the view
+		text     bool
+		match    []string
+		noMatch  []string
+	}{
+		{
+			name:   "a plain string operand is a String condition, and stored temporal text is compared with it",
+			filter: dataLeaf(FilterLt, "abc", ZonedDateTime, String),
+			text:   true,
+			match:  []string{instant, `{"n":"abb"}`}, noMatch: []string{`{"n":"abd"}`, `{"n":1}`},
+		},
+		{
+			name:     "a temporal condition applies only to stored text of its own type",
+			filter:   dataLeaf(FilterGt, "2023-01-01T00:00:00Z", ZonedDateTime),
+			temporal: 1,
+			match:    []string{instant}, noMatch: []string{date, `{"n":"x"}`},
+		},
+		{
+			name:     "stored text a temporal condition refuses can match the String condition",
+			filter:   dataLeaf(FilterGt, "2023-01-01T00:00:00Z", ZonedDateTime, String),
+			temporal: 1, text: true,
+			match: []string{instant, date, `{"n":"x"}`}, noMatch: []string{`{"n":"1"}`},
+		},
+		{
+			name:     "a temporal range applies only to stored text of its own type",
+			filter:   rangeLeaf(FilterBetween, "2023-01-01T00:00:00Z", "2025-01-01T00:00:00Z", ZonedDateTime),
+			temporal: 1,
+			match:    []string{instant}, noMatch: []string{date},
+		},
+		{
+			name:     "stored text a temporal range refuses can match the string range",
+			filter:   rangeLeaf(FilterBetween, "2023-01-01T00:00:00Z", "2025-01-01T00:00:00Z", ZonedDateTime, String),
+			temporal: 1, text: true,
+			match: []string{instant, date}, noMatch: []string{`{"n":"2026"}`},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := planLeaf(t, tc.filter)
+			if got := len(v.Temporal) + len(v.TemporalRanges); got != tc.temporal {
+				t.Errorf("view has %d temporal conditions, want %d: %+v", got, tc.temporal, v)
+			}
+			if got := len(v.Others) == 1 || v.StringRange != nil; got != tc.text {
+				t.Errorf("view has a String condition: %v, want %v: %+v", got, tc.text, v)
+			}
+			p, err := Prepare(tc.filter)
+			if err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+			for _, doc := range tc.match {
+				if !p.Match([]byte(doc), EntityMeta{}) {
+					t.Errorf("the kernel does not match %s", doc)
+				}
+			}
+			for _, doc := range tc.noMatch {
+				if p.Match([]byte(doc), EntityMeta{}) {
+					t.Errorf("the kernel matches %s", doc)
+				}
+			}
+		})
+	}
+}
+
 func TestLeafView_ParsesStoredText(t *testing.T) {
 	const id = "7d444840-9dc0-11d1-b245-5ffdce74fad2"
 	cases := []struct {

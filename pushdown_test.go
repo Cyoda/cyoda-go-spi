@@ -60,6 +60,7 @@ func TestPlanPushdown(t *testing.T) {
 		{name: "AND of exact and superset", filter: pushGroup(FilterAnd, eqA, eqB), classes: map[string]LeafClass{"b": LeafSuperset}, pushed: "and(eq:a,eq:b)", recheck: true},
 		{name: "AND of exact and NE", filter: pushGroup(FilterAnd, eqA, neC), pushed: "eq:a", recheck: true},
 		{name: "AND of two exact and NE", filter: pushGroup(FilterAnd, eqA, neC, eqB), pushed: "and(eq:a,eq:b)", recheck: true},
+		{name: "AND whose children are all unpushable", filter: pushGroup(FilterAnd, neC, regexC), recheck: true},
 		{name: "AND with one child", filter: pushGroup(FilterAnd, eqA), pushed: "eq:a"},
 		{name: "OR all exact", filter: pushGroup(FilterOr, eqA, eqB), pushed: "or(eq:a,eq:b)"},
 		{name: "OR with a superset child", filter: pushGroup(FilterOr, eqA, eqB), classes: map[string]LeafClass{"b": LeafSuperset}, pushed: "or(eq:a,eq:b)", recheck: true},

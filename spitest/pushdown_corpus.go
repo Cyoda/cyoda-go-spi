@@ -23,6 +23,13 @@ import (
 // them. A reader that caps the exponent reads it as 0.
 var longLiteral = "0." + strings.Repeat("0", 100_000) + "25e100001"
 
+// longOperand is next to 1, written with 100,000 digits behind the point: a
+// coefficient of 100,001 digits and an exponent of -100,000, each of them
+// beyond binary64 on its own. A reader that caps the exponent reads it as
+// infinite. It is an operand only, for PostgreSQL's numeric has no room for its
+// scale.
+var longOperand = "1." + strings.Repeat("0", 99_999) + "1"
+
 // longNumbers are the stored numbers that take many digits to write out, and so
 // cost every filter over them milliseconds. They have documents and filters of
 // their own (longNumberDocs).
@@ -250,11 +257,11 @@ func longNumberDocs() []pushdownDoc {
 }
 
 // longNumberFilters compare the values of longNumberDocs under every numeric
-// type with a number near each, and with the long literal itself.
+// type with a number near each, and with the long literals themselves.
 func longNumberFilters() []spi.Filter {
 	var out []spi.Filter
 	for _, declared := range numericDeclared {
-		for _, n := range []string{"2.5", "-2.5", "0", "1e20000", "-1e19999", longLiteral} {
+		for _, n := range []string{"2.5", "-2.5", "0", "1e20000", "-1e19999", longLiteral, longOperand} {
 			for _, op := range compareOps {
 				out = append(out, compareLeaf(op, "v", json.Number(n), declared...))
 			}
@@ -264,6 +271,7 @@ func longNumberFilters() []spi.Filter {
 			out = append(out,
 				rangeLeaf(op, "v", json.Number("2"), json.Number("3"), declared...),
 				rangeLeaf(op, "v", "-2.5", longLiteral, declared...),
+				rangeLeaf(op, "v", json.Number(longOperand), json.Number("3"), declared...),
 				rangeLeaf(op, "v", "1e400", "1e20000", declared...))
 		}
 	}
@@ -431,6 +439,15 @@ var namedPushdownCases = []pushdownCase{
 		stored: []string{longLiteral},
 		checks: []pushdownCheck{
 			{compareLeaf(spi.FilterEq, "LongLiteralHugeExponent", json.Number("2.5"), spi.Double), []string{longLiteral}},
+		},
+	},
+	{
+		// The operand is a little above 1.
+		name:   "LongOperandLiteral",
+		stored: []string{"5", "1"},
+		checks: []pushdownCheck{
+			{compareLeaf(spi.FilterGt, "LongOperandLiteral", json.Number(longOperand), spi.UnboundDecimal), []string{"5"}},
+			{rangeLeaf(spi.FilterBetween, "LongOperandLiteral", json.Number(longOperand), json.Number("10"), spi.Integer), []string{"5"}},
 		},
 	},
 	{

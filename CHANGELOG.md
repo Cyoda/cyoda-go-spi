@@ -42,8 +42,10 @@ MAINTAINING.md.
 - **`Search` returns every row the filter kernel matches, at the limits of the
   types too.** The new conformance group `Searcher/Boundary` compares `Search`
   with the kernel for operands and stored numbers beyond binary64, numbers
-  that need more than 17 digits, quoted number and boolean operands, coarse
-  operands on `creationDate`, an empty suffix and other spellings of a UUID.
+  that need more than 17 digits, quoted number and boolean operands, an
+  unquoted boolean for a string operator, an unquoted number on a text field,
+  coarse operands on `creationDate`, an empty suffix and other spellings of a
+  UUID.
   Breaking because the cases fail on an implementor whose pushed predicate
   loses such a row. Migration: push only a predicate that selects every row
   the kernel matches (`PlanPushdown`), and re-check the rest.

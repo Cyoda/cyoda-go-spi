@@ -425,6 +425,30 @@ var namedPushdownCases = []pushdownCase{
 		},
 	},
 	{
+		// To a string operator a boolean operand is the text "true".
+		name:   "BooleanOperandOfStringOp",
+		stored: []string{`"true"`, `"untrue"`, `"trueish"`, `"abc"`},
+		checks: []pushdownCheck{
+			{compareLeaf(spi.FilterContains, "BooleanOperandOfStringOp", true, spi.String), []string{`"true"`, `"untrue"`, `"trueish"`}},
+			{compareLeaf(spi.FilterStartsWith, "BooleanOperandOfStringOp", true, spi.String), []string{`"true"`, `"trueish"`}},
+			{compareLeaf(spi.FilterEndsWith, "BooleanOperandOfStringOp", true, spi.String), []string{`"true"`, `"untrue"`}},
+		},
+	},
+	{
+		// A stored text compares with the operand's text, byte by byte:
+		// "-1" < "0" < "1" < "10" < "3" < "5" < "50" < "a". On a field that
+		// also holds numbers, a stored number compares with it as a number.
+		name:   "NumberOperandOnTextField",
+		stored: []string{`"a"`, `"-1"`, `"10"`, `"3"`, "42"},
+		checks: []pushdownCheck{
+			{compareLeaf(spi.FilterGt, "NumberOperandOnTextField", json.Number("0"), spi.String), []string{`"a"`, `"10"`, `"3"`}},
+			{compareLeaf(spi.FilterLt, "NumberOperandOnTextField", json.Number("5"), spi.String), []string{`"-1"`, `"10"`, `"3"`}},
+			{rangeLeaf(spi.FilterBetween, "NumberOperandOnTextField", json.Number("1"), json.Number("5"), spi.String), []string{`"10"`, `"3"`}},
+			{compareLeaf(spi.FilterGt, "NumberOperandOnTextField", json.Number("5"), spi.Integer, spi.String), []string{"42", `"a"`}},
+			{rangeLeaf(spi.FilterBetween, "NumberOperandOnTextField", json.Number("1"), json.Number("50"), spi.Integer, spi.String), []string{"42", `"10"`, `"3"`}},
+		},
+	},
+	{
 		name:   "UUIDSpelling",
 		stored: []string{`"550E8400-E29B-41D4-A716-446655440000"`},
 		checks: []pushdownCheck{

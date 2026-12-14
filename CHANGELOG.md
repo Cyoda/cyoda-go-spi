@@ -39,6 +39,14 @@ MAINTAINING.md.
   storage-key spellings (`entity_id`, `version`, `created_at`, `updated_at`,
   `model_name`, `model_version`, `change_type`, `transaction_id`) are no
   longer recognised. Migration: build meta filters from the six names.
+- **`Search` returns every row the filter kernel matches, at the limits of the
+  types too.** The new conformance group `Searcher/Boundary` compares `Search`
+  with the kernel for operands and stored numbers beyond binary64, numbers
+  that need more than 17 digits, quoted number and boolean operands, coarse
+  operands on `creationDate`, an empty suffix and other spellings of a UUID.
+  Breaking because the cases fail on an implementor whose pushed predicate
+  loses such a row. Migration: push only a predicate that selects every row
+  the kernel matches (`PlanPushdown`), and re-check the rest.
 
 ### Added
 
@@ -54,6 +62,10 @@ MAINTAINING.md.
 - **`LimitNumericCondition`**: rewrites a numeric condition whose operand is
   beyond a backend's numeric type into one within its limits, or decides it.
   `Decimal.ExponentString` writes such an operand without expanding it.
+- **`spitest.PushdownSoundness` and `spitest.FuzzPushdown`** compare a
+  plugin's pushed predicate, its `Search` and the kernel over a fixed corpus
+  and the filters built from it. `spitest.PushdownStoredNumbers` returns the
+  corpus's numbers.
 
 ## [0.9.1] - 2026-11-24
 

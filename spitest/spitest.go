@@ -251,7 +251,7 @@ func tenantContextAs(tenant spi.TenantID, userID string, kind spi.PrincipalKind)
 
 // mustBeSet is a local tiny assertion so this file doesn't depend on testify
 // at the entry-point level. Per-subtest files may use testify.
-func mustBeSet(t *testing.T, cond bool, msg string) {
+func mustBeSet(t testing.TB, cond bool, msg string) {
 	t.Helper()
 	if !cond {
 		t.Fatal(msg)

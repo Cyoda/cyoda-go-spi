@@ -3,8 +3,8 @@ package spi
 // The merge gate for the prepare/execute split.
 //
 // frozenMatchFilter below is a verbatim copy of the pre-split evaluator —
-// MatchFilter, evalFilter, evalLeafFilter, EvalLeafString and evalLeafFast —
-// taken before any of them were deleted. It is a COPY on purpose: it must keep
+// the tree walk, the leaf evaluation and its fast path — taken before any of
+// it was deleted. It is a COPY on purpose: it must keep
 // answering the old way after the originals are gone, or the gate stops
 // guarding anything the moment the deletion lands.
 //

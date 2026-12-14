@@ -106,10 +106,9 @@ type SearchJob struct {
 // BETWEEN inclusivity, absent-field handling for negative operators, pattern
 // anchoring and array comparison.
 //
-// Passing a nil or partial fields map does not satisfy this. An empty
-// declared-type set does not degrade uniformly — comparison leaves annihilate
-// while string and presence leaves evaluate normally — so the result is
-// internally inconsistent rather than empty. See [ConditionToFilter].
+// Passing a nil or partial fields map does not satisfy this: [Prepare] rejects
+// a comparison leaf that has no declared type, so a valid condition fails. See
+// [ConditionToFilter].
 type SelfExecutingSearchStore interface {
 	AsyncSearchStore
 	SelfExecuting()

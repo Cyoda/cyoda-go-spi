@@ -301,6 +301,33 @@ func TestDecimal_Canonical_RoundTrip(t *testing.T) {
 	}
 }
 
+func TestDecimalExponentString(t *testing.T) {
+	for in, want := range map[string]string{
+		"120":           "12e1",
+		"12":            "12",
+		"12.0":          "12",
+		"-0.5":          "-5e-1",
+		"0":             "0",
+		"-0.00":         "0",
+		"0e5":           "0",
+		"1.0e-16383":    "1e-16383",
+		"1e2000000000":  "1e2000000000",
+		"1e-2000000000": "1e-2000000000",
+	} {
+		d := mustDecimal(t, in)
+		got := d.ExponentString()
+		if got != want {
+			t.Errorf("ExponentString(%s) = %q, want %q", in, got, want)
+		}
+		if back := mustDecimal(t, got); back.Cmp(d) != 0 {
+			t.Errorf("ExponentString(%s) = %q, which parses to another value", in, got)
+		}
+	}
+	if got := (Decimal{}).ExponentString(); got != "0" {
+		t.Errorf("ExponentString of the zero Decimal = %q, want 0", got)
+	}
+}
+
 func TestDecimal_JSON_RoundTrip(t *testing.T) {
 	d, err := ParseDecimal("3.14159265358979323846")
 	if err != nil {

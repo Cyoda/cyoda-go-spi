@@ -68,41 +68,33 @@ import (
 // [ModelDescriptor.Schema]. It supplies each data leaf's declared types,
 // which the kernel dispatches on.
 //
-// A nil or incomplete fields map does not error, and the result is worse than
-// either "correct" or "empty": it is INTERNALLY INCONSISTENT. An empty
-// declared set does not degrade every leaf the same way, because the kernel
-// only consults declared types for the leaves that need a type slot to
-// compare in:
+// A nil or incomplete fields map is not an error here, but the filter it gives
+// is not a working one. A data leaf whose path has no entry gets an empty
+// declared set, and what follows depends on the operator:
 //
-//   - The EIGHT COMPARISON AND ORDERING leaves ANNIHILATE to false: EQUALS,
-//     NOT_EQUAL, GREATER_THAN, GREATER_OR_EQUAL, LESS_THAN, LESS_OR_EQUAL,
-//     BETWEEN, BETWEEN_INCLUSIVE. ExpandLeaf engages no type bucket, errors,
-//     and evalLeafFilter swallows that into a non-match.
-//   - The OTHER EIGHTEEN evaluate NORMALLY, because they never needed a
-//     declared type. Presence: IS_NULL, NOT_NULL — decided purely from
-//     whether the stored value is present and non-null (see ExpandLeaf's
-//     kindUnary arm, which returns before declared is read), so they are NOT
-//     comparisons despite the null operand. String and pattern: CONTAINS,
-//     NOT_CONTAINS, STARTS_WITH, NOT_STARTS_WITH, ENDS_WITH, NOT_ENDS_WITH,
-//     LIKE, MATCHES_PATTERN, and the case-insensitive family IEQUALS,
-//     INOT_EQUAL, ICONTAINS, INOT_CONTAINS, ISTARTS_WITH, INOT_STARTS_WITH,
-//     IENDS_WITH, INOT_ENDS_WITH — all handled by ExpandLeaf's kindStringOp
-//     arm, which compares stringified forms and never reads declared.
+//   - The EIGHT COMPARISON AND ORDERING operators need a declared type to
+//     compare in: EQUALS, NOT_EQUAL, GREATER_THAN, GREATER_OR_EQUAL,
+//     LESS_THAN, LESS_OR_EQUAL, BETWEEN, BETWEEN_INCLUSIVE. [Prepare] rejects
+//     such a leaf, and with it the whole filter, with [ErrUnevaluableLeaf].
+//   - The OTHER EIGHTEEN never read the declared set and evaluate normally.
+//     Presence: IS_NULL, NOT_NULL — decided purely from whether the stored
+//     value is present and non-null (see ExpandLeaf's kindUnary arm, which
+//     returns before declared is read), so they are NOT comparisons despite
+//     the null operand. String and pattern: CONTAINS, NOT_CONTAINS,
+//     STARTS_WITH, NOT_STARTS_WITH, ENDS_WITH, NOT_ENDS_WITH, LIKE,
+//     MATCHES_PATTERN, and the case-insensitive family IEQUALS, INOT_EQUAL,
+//     ICONTAINS, INOT_CONTAINS, ISTARTS_WITH, INOT_STARTS_WITH, IENDS_WITH,
+//     INOT_ENDS_WITH — all handled by ExpandLeaf's kindStringOp arm, which
+//     never reads declared.
 //
 // The negated and case-insensitive string operators are easy to overlook
 // here: ICONTAINS resembles a comparison but is not one, and it keeps
 // evaluating against a nil declared set exactly as CONTAINS does.
 //
-// So a condition mixing the two kinds yields wrong answers in a
-// structure-dependent direction, not merely fewer: under AND a dropped
-// comparison conjunct removes rows that should have matched, while under OR a
-// surviving string disjunct admits rows the failed comparison was supposed to
-// exclude. Both are silent.
-//
-// This is strictly more dangerous than uniformly returning nothing, which at
-// least looks like an anomaly. Callers that cannot supply declared types
-// should treat that as an error and refuse the query, rather than proceeding
-// with a filter that is part-evaluated and part-annihilated.
+// So a valid condition is refused as if the caller had sent a bad one, and
+// only when it happens to hold a comparison. A caller that cannot supply
+// declared types should treat that as its own error and refuse the query
+// before translating it.
 //
 // Meta leaves are unaffected: their types come from the static meta
 // vocabulary, not from fields, so a nil map does not degrade them at all.
@@ -540,10 +532,9 @@ func groupToFilter(c *predicate.GroupCondition, fields map[string]FieldDescripto
 // well-formed positional subscript, "$.tags[0]" started reaching the
 // fields-map lookup — both directly, from a caller-written SimpleCondition,
 // and via [DesugarCondition]'s positional leaves — unfolded, that lookup
-// misses, Declared comes back empty, and per the kernel's type-directed
-// contract an empty declared set silently annihilates the eight comparison
-// and ordering operators to a non-match while the other eighteen keep
-// evaluating: an empty page for data that is present.
+// misses, Declared comes back empty, and [Prepare] rejects a comparison or
+// ordering leaf with an empty declared set: a valid condition on a declared
+// field would be refused as unevaluable.
 //
 // Only the LOOKUP key is folded. This is never the return value that reaches
 // a caller — [Filter.Path] keeps the caller's positional spelling, and any
@@ -574,8 +565,8 @@ func foldSubscriptWildcards(key string) string {
 //
 // It is exported because the "$."-prefixed form is the fields-map key
 // convention: [FieldsMapFromSchema] emits keys in it, and a lookup that
-// misses returns a zero [FieldDescriptor] with no declared types, which
-// annihilates comparison leaves rather than erroring. A caller assembling
+// misses returns a zero [FieldDescriptor] with no declared types, and
+// [Prepare] rejects a comparison leaf without one. A caller assembling
 // fields-map keys must produce the same form this function does, so it is
 // published rather than reimplemented per plugin.
 //

@@ -28,54 +28,66 @@ package spi
 // strips to precision 1 and is admitted despite being past 2^53 — the bound
 // is on significant digits, not on magnitude.
 //
+// The rule itself is data, [NumericAdmissionOf], so that a storage plugin can
+// render the same rule in its query language.
+//
 // A non-numeric t is never admitted; callers route by JSON kind first.
 func AdmitsNumeric(t DataType, v Decimal) bool {
-	if !IsNumeric(t) {
-		return false
-	}
-	stripped := v.StripTrailingZeros()
-
-	switch t {
-	case UnboundDecimal:
-		// The lattice sink: no bound, no precision limit, emitted verbatim by
-		// expandDecimalFamily.
-		return true
-
-	case UnboundInteger:
-		// No bound, but foldToInt still drops a fractional value.
-		return stripped.Scale() <= 0
-
-	case Integer:
-		return admitsWholeInRange(stripped, intBoundInteger32Min, intBoundInteger32Max)
-	case Long:
-		return admitsWholeInRange(stripped, intBoundLong64Min, intBoundLong64Max)
-	case BigInteger:
-		return admitsWholeInRange(stripped, intBound128Min, intBound128Max)
-
-	case Double:
-		// Range AND the bucket's precision test. Both conjuncts are
-		// load-bearing; see the doc comment above.
-		if toRange(stripped, doubleBucketMax.neg(), doubleBucketMax) != inRangePos {
-			return false
-		}
-		return isDoubleBucketPrecise(stripped)
-
-	case BigDecimal:
-		// Magnitude only. produceDecimalInRange documents the scale <= 18
-		// restriction as a Trino storage constraint irrelevant to a search
-		// condition, and emits a high-scale in-magnitude value verbatim.
-		return toRange(stripped, bd128Min, bd128Max) == inRangePos
-
-	default:
-		return false
-	}
+	a, ok := NumericAdmissionOf(t)
+	return ok && a.Admits(v)
 }
 
-// admitsWholeInRange is the integer-family rule: whole after stripping, and
-// inside the type's bounds.
-func admitsWholeInRange(stripped, floor, ceiling Decimal) bool {
-	if stripped.Scale() > 0 {
+// NumericAdmission is the admission rule of one numeric type as data: a value
+// is admitted when it passes every test the fields state. "After stripping"
+// means after removing the trailing zeros of the coefficient, so the answer
+// depends on the value and not on how it is written.
+type NumericAdmission struct {
+	Whole     bool // no fractional part
+	Bounded   bool
+	Min, Max  Decimal // inclusive, meaningful when Bounded; not always symmetric
+	MaxDigits int     // significant digits after stripping; 0: no limit
+	MaxScale  int     // scale after stripping; meaningful when MaxDigits > 0
+}
+
+// numericAdmissions holds the rule of every numeric type.
+var numericAdmissions = map[DataType]NumericAdmission{
+	Integer:    {Whole: true, Bounded: true, Min: intBoundInteger32Min, Max: intBoundInteger32Max},
+	Long:       {Whole: true, Bounded: true, Min: intBoundLong64Min, Max: intBoundLong64Max},
+	BigInteger: {Whole: true, Bounded: true, Min: intBound128Min, Max: intBound128Max},
+	// No bound, but foldToInt still drops a fractional value.
+	UnboundInteger: {Whole: true},
+	// Range and the bucket's precision test; both are load-bearing, see
+	// AdmitsNumeric.
+	Double: {
+		Bounded: true, Min: doubleBucketMax.neg(), Max: doubleBucketMax,
+		MaxDigits: doubleMaxPrecision, MaxScale: doubleMaxAbsScale,
+	},
+	// Magnitude only. produceDecimalInRange documents the scale <= 18
+	// restriction as a Trino storage constraint irrelevant to a search
+	// condition, and emits a high-scale in-magnitude value verbatim.
+	BigDecimal: {Bounded: true, Min: bd128Min, Max: bd128Max},
+	// The lattice sink: no bound, no precision limit, emitted verbatim by
+	// expandDecimalFamily.
+	UnboundDecimal: {},
+}
+
+// NumericAdmissionOf returns the admission rule of t, or false when t is not a
+// numeric type. Check the second result: the zero NumericAdmission admits
+// every number.
+func NumericAdmissionOf(t DataType) (NumericAdmission, bool) {
+	a, ok := numericAdmissions[t]
+	return a, ok
+}
+
+// Admits reports whether v passes every test of a.
+func (a NumericAdmission) Admits(v Decimal) bool {
+	stripped := v.StripTrailingZeros()
+	if a.Whole && stripped.Scale() > 0 {
 		return false
 	}
-	return toRange(stripped, floor, ceiling) == inRangePos
+	if a.Bounded && toRange(stripped, a.Min, a.Max) != inRangePos {
+		return false
+	}
+	return a.MaxDigits == 0 ||
+		(stripped.Precision() <= a.MaxDigits && int(stripped.Scale()) <= a.MaxScale)
 }

@@ -332,8 +332,7 @@ func TestSimpleToFilter_StillRejectsMalformedSubscript(t *testing.T) {
 // subscript stopped erroring out of simpleToFilter, "$.tags[0]" started
 // reaching the fields-map lookup for the first time — and without folding the
 // lookup key to the wildcard form, it misses: Declared comes back empty, and
-// per the kernel's type-directed contract an empty declared set silently
-// annihilates a comparison leaf to a non-match for data that is present.
+// Prepare rejects a comparison leaf with an empty declared set.
 //
 // Filter.Path must still carry the caller's positional spelling — only the
 // lookup key folds.
@@ -1066,26 +1065,13 @@ func TestConditionToFilter_Array_DeclaredNilWhenUnresolvable(t *testing.T) {
 	}
 }
 
-// TestConditionToFilter_NilFields_ComparisonLeavesAreUnevaluable pins the
-// hazard ConditionToFilter's doc comment warns about, and the reason this
-// translator lives in the SPI at all — updated for Task 2's fail-closed
-// Prepare.
+// TestConditionToFilter_NilFields_ComparisonLeavesAreUnevaluable pins what
+// ConditionToFilter's doc comment says of a nil fields map.
 //
-// The naive expectation — "no declared types means nothing matches" — used
-// to be WRONG in a dangerous way: the kernel only consults declared types
-// where it needs a type slot to compare in, so with fields == nil a
-// condition degraded in two different directions at once — comparison/
-// ordering leaves silently annihilated to a never-match, while string,
-// substring and presence leaves evaluated normally — and a mixed condition
-// returned wrong results whose direction depended on its boolean structure
-// (AND dropped rows that should match; OR admitted rows a failed comparison
-// should have excluded).
-//
-// Prepare now closes the dangerous half of that: a comparison/ordering leaf
-// with no declared type to compare in is unevaluable (ErrUnevaluableLeaf),
-// not a silent never-match, so Prepare rejects the whole request instead of
-// answering wrong. Presence and string/pattern leaves still do not need a
-// declared type at all, so they are unaffected — that half was never the bug.
+// The kernel consults declared types only where it needs a type slot to
+// compare in. A comparison or ordering leaf without one is unevaluable
+// (ErrUnevaluableLeaf), so Prepare rejects the whole request. Presence and
+// string/pattern leaves never read the declared set and evaluate normally.
 //
 // This table is the executable statement of that contract. If a future
 // kernel change makes undeclared comparison leaves evaluable some other way,

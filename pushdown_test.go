@@ -1,0 +1,410 @@
+package spi
+
+import (
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// renderPush writes a pushed tree as "op(child,child)" for a group and
+// "op:path" for a leaf, so a table row can state the wanted shape.
+func renderPush(n *PushNode) string {
+	if n == nil {
+		return ""
+	}
+	if n.Leaf != nil {
+		return string(n.Leaf.Op) + ":" + n.Leaf.Path
+	}
+	parts := make([]string, len(n.Children))
+	for i := range n.Children {
+		parts[i] = renderPush(&n.Children[i])
+	}
+	return string(n.Op) + "(" + strings.Join(parts, ",") + ")"
+}
+
+func pushLeaf(op FilterOp, path string, value any) Filter {
+	return Filter{Op: op, Source: SourceData, Path: path, Value: value, Declared: []DataType{String}}
+}
+
+func pushGroup(op FilterOp, children ...Filter) Filter {
+	return Filter{Op: op, Children: children}
+}
+
+func TestPlanPushdown(t *testing.T) {
+	eqA, eqB := pushLeaf(FilterEq, "a", "x"), pushLeaf(FilterEq, "b", "x")
+	neC := pushLeaf(FilterNe, "c", "x")
+	regexC := pushLeaf(FilterMatchesRegex, "c", "x.*")
+
+	cases := []struct {
+		name    string
+		filter  Filter
+		classes map[string]LeafClass // by path; a path not listed is LeafExact
+		pushed  string
+		recheck bool // Residual != nil
+	}{
+		{name: "match-all", filter: Filter{}},
+		{name: "empty AND", filter: pushGroup(FilterAnd)},
+		{name: "AND whose children all vanish", filter: pushGroup(FilterAnd, pushGroup(FilterAnd), pushGroup(FilterAnd))},
+		{name: "empty OR", filter: pushGroup(FilterOr), recheck: true},
+		{name: "empty OR inside AND", filter: pushGroup(FilterAnd, eqA, pushGroup(FilterOr)), pushed: "eq:a", recheck: true},
+		{name: "empty AND inside AND", filter: pushGroup(FilterAnd, eqA, pushGroup(FilterAnd)), pushed: "eq:a"},
+		{name: "empty AND inside OR", filter: pushGroup(FilterOr, eqA, pushGroup(FilterAnd)), recheck: true},
+		{name: "empty AND inside AND inside OR", filter: pushGroup(FilterOr, eqA, pushGroup(FilterAnd, eqB, pushGroup(FilterAnd))), recheck: true},
+		{name: "single exact leaf", filter: eqA, pushed: "eq:a"},
+		{name: "single superset leaf", filter: eqA, classes: map[string]LeafClass{"a": LeafSuperset}, pushed: "eq:a", recheck: true},
+		{name: "single residual leaf", filter: eqA, classes: map[string]LeafClass{"a": LeafResidual}, recheck: true},
+		{name: "a class outside the set is not pushed", filter: eqA, classes: map[string]LeafClass{"a": LeafClass(99)}, recheck: true},
+		{name: "AND of exact leaves", filter: pushGroup(FilterAnd, eqA, eqB), pushed: "and(eq:a,eq:b)"},
+		{name: "AND of exact and superset", filter: pushGroup(FilterAnd, eqA, eqB), classes: map[string]LeafClass{"b": LeafSuperset}, pushed: "and(eq:a,eq:b)", recheck: true},
+		{name: "AND of exact and NE", filter: pushGroup(FilterAnd, eqA, neC), pushed: "eq:a", recheck: true},
+		{name: "AND of two exact and NE", filter: pushGroup(FilterAnd, eqA, neC, eqB), pushed: "and(eq:a,eq:b)", recheck: true},
+		{name: "AND with one child", filter: pushGroup(FilterAnd, eqA), pushed: "eq:a"},
+		{name: "OR all exact", filter: pushGroup(FilterOr, eqA, eqB), pushed: "or(eq:a,eq:b)"},
+		{name: "OR with a superset child", filter: pushGroup(FilterOr, eqA, eqB), classes: map[string]LeafClass{"b": LeafSuperset}, pushed: "or(eq:a,eq:b)", recheck: true},
+		{name: "OR with a MATCHES_REGEX child", filter: pushGroup(FilterOr, eqA, regexC), recheck: true},
+		{name: "OR with a residual child", filter: pushGroup(FilterOr, eqA, eqB), classes: map[string]LeafClass{"b": LeafResidual}, recheck: true},
+		{name: "OR holding an AND that is only partly pushable", filter: pushGroup(FilterOr, eqA, pushGroup(FilterAnd, eqB, neC)), recheck: true},
+		{name: "OR holding a pushable AND", filter: pushGroup(FilterOr, eqA, pushGroup(FilterAnd, eqB, eqA)), pushed: "or(eq:a,and(eq:b,eq:a))"},
+		{name: "AND holding a pushable OR", filter: pushGroup(FilterAnd, eqA, pushGroup(FilterOr, eqA, eqB)), pushed: "and(eq:a,or(eq:a,eq:b))"},
+		{name: "AND holding an unpushable OR", filter: pushGroup(FilterAnd, eqA, pushGroup(FilterOr, eqB, neC)), pushed: "eq:a", recheck: true},
+		{name: "NOT over an exact leaf", filter: pushGroup(FilterNot, eqA), recheck: true},
+		{name: "NOT inside AND", filter: pushGroup(FilterAnd, eqA, pushGroup(FilterNot, eqB)), pushed: "eq:a", recheck: true},
+		{name: "NOT inside OR", filter: pushGroup(FilterOr, eqA, pushGroup(FilterNot, eqB)), recheck: true},
+		{name: "wildcard path", filter: pushLeaf(FilterEq, "tags[*]", "x"), recheck: true},
+		{name: "wildcard path below another hop", filter: pushLeaf(FilterIsNull, "items[0].tags[*].name", nil), recheck: true},
+		{name: "positional subscript", filter: pushLeaf(FilterEq, "tags[0]", "x"), pushed: "eq:tags[0]"},
+		{
+			name:    "CONTAINS on creationDate",
+			filter:  Filter{Op: FilterContains, Source: SourceMeta, Path: "creationDate", Value: "2024", Declared: []DataType{ZonedDateTime}},
+			recheck: true,
+		},
+		{
+			name:    "STARTS_WITH on lastUpdateTime",
+			filter:  Filter{Op: FilterStartsWith, Source: SourceMeta, Path: "lastUpdateTime", Value: "2024", Declared: []DataType{ZonedDateTime}},
+			recheck: true,
+		},
+		{
+			name:   "NOT_NULL on creationDate",
+			filter: Filter{Op: FilterNotNull, Source: SourceMeta, Path: "creationDate", Declared: []DataType{ZonedDateTime}},
+			pushed: "not_null:creationDate",
+		},
+		{
+			name:   "CONTAINS on state",
+			filter: Filter{Op: FilterContains, Source: SourceMeta, Path: "state", Value: "x", Declared: []DataType{String}},
+			pushed: "contains:state",
+		},
+		{
+			name:   "CONTAINS on a data field named creationDate",
+			filter: pushLeaf(FilterContains, "creationDate", "2024"),
+			pushed: "contains:creationDate",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := PlanPushdown(tc.filter, func(l LeafView) LeafClass {
+				if c, ok := tc.classes[l.Path]; ok {
+					return c
+				}
+				return LeafExact
+			})
+			if err != nil {
+				t.Fatalf("PlanPushdown: %v", err)
+			}
+			if s := renderPush(got.Pushed); s != tc.pushed {
+				t.Errorf("Pushed = %q, want %q", s, tc.pushed)
+			}
+			if (got.Residual != nil) != tc.recheck {
+				t.Errorf("Residual != nil is %v, want %v", got.Residual != nil, tc.recheck)
+			}
+		})
+	}
+}
+
+// The residual is the whole filter, not the part that was not pushed: a
+// superset leaf's extra rows are dropped only by a re-check that includes it.
+func TestPlanPushdown_ResidualIsTheWholeFilter(t *testing.T) {
+	f := pushGroup(FilterAnd, pushLeaf(FilterEq, "a", "x"), pushLeaf(FilterNe, "b", "y"))
+	plan, err := PlanPushdown(f, func(LeafView) LeafClass { return LeafSuperset })
+	if err != nil {
+		t.Fatalf("PlanPushdown: %v", err)
+	}
+	for doc, want := range map[string]bool{
+		`{"a":"x","b":"z"}`:     true,
+		`{"a":"other","b":"z"}`: false, // refused by the pushed leaf's condition
+		`{"a":"x","b":"y"}`:     false, // refused by the leaf that was not pushed
+	} {
+		if got := plan.Residual.Match([]byte(doc), EntityMeta{}); got != want {
+			t.Errorf("Residual.Match(%s) = %v, want %v", doc, got, want)
+		}
+	}
+}
+
+// A filter Prepare refuses is refused whatever its shape, also where every
+// other leaf could be pushed as exact and no residual would be built.
+func TestPlanPushdown_UnevaluableFilterIsRefused(t *testing.T) {
+	isNull := pushLeaf(FilterIsNull, "a", nil)
+	noPath := pushLeaf(FilterIsNull, "", nil)
+	for name, f := range map[string]Filter{
+		"alone":                  noPath,
+		"beside a leaf, AND":     pushGroup(FilterAnd, isNull, noPath),
+		"beside a leaf, OR":      pushGroup(FilterOr, isNull, noPath),
+		"no declared type":       {Op: FilterEq, Source: SourceData, Path: "a", Value: "x"},
+		"NOT of no child":        pushGroup(FilterNot),
+		"unknown meta field":     {Op: FilterIsNull, Source: SourceMeta, Path: "entity_id"},
+		"child without operator": pushGroup(FilterAnd, isNull, Filter{}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			plan, err := PlanPushdown(f, func(LeafView) LeafClass { return LeafExact })
+			if !errors.Is(err, ErrUnevaluableLeaf) {
+				t.Fatalf("err = %v, want ErrUnevaluableLeaf", err)
+			}
+			_, prepareErr := Prepare(f)
+			if err.Error() != prepareErr.Error() {
+				t.Errorf("err = %q, want Prepare's %q", err, prepareErr)
+			}
+			if plan.Pushed != nil || plan.Residual != nil {
+				t.Errorf("plan = %+v, want the zero Pushdown beside an error", plan)
+			}
+		})
+	}
+}
+
+// The classifier sees only the leaves that can be pushed at all, so a planner
+// needs no rule of its own for the other operators.
+func TestPlanPushdown_AsksOnlyForPushableOperators(t *testing.T) {
+	pushable := map[FilterOp]bool{
+		FilterEq: true, FilterGt: true, FilterGte: true, FilterLt: true, FilterLte: true,
+		FilterContains: true, FilterStartsWith: true, FilterEndsWith: true,
+		FilterIsNull: true, FilterNotNull: true,
+		FilterBetween: true, FilterBetweenInclusive: true,
+	}
+	others := []FilterOp{
+		FilterNe, FilterLike, FilterMatchesRegex, FilterIEq, FilterINe,
+		FilterIContains, FilterINotContains, FilterNotContains,
+		FilterIStartsWith, FilterINotStartsWith, FilterNotStartsWith,
+		FilterIEndsWith, FilterINotEndsWith, FilterNotEndsWith,
+	}
+	ops := others
+	for op := range pushable {
+		ops = append(ops, op)
+	}
+	for _, op := range ops {
+		f := pushLeaf(op, "a", "x")
+		if op == FilterBetween || op == FilterBetweenInclusive {
+			f.Value, f.Values = nil, []any{"x", "y"}
+		}
+		asked := 0
+		plan, err := PlanPushdown(f, func(LeafView) LeafClass { asked++; return LeafExact })
+		if err != nil {
+			t.Fatalf("%s: PlanPushdown: %v", op, err)
+		}
+		if want := pushable[op]; (asked == 1) != want || (plan.Pushed != nil) != want || (plan.Residual == nil) != want {
+			t.Errorf("%s: asked %d times, pushed %v, residual %v; want pushable = %v",
+				op, asked, plan.Pushed != nil, plan.Residual != nil, want)
+		}
+	}
+}
+
+// planLeaf returns the view of a filter that is one pushable leaf.
+func planLeaf(t *testing.T, f Filter) LeafView {
+	t.Helper()
+	plan, err := PlanPushdown(f, func(LeafView) LeafClass { return LeafExact })
+	if err != nil {
+		t.Fatalf("PlanPushdown: %v", err)
+	}
+	if plan.Pushed == nil || plan.Pushed.Leaf == nil {
+		t.Fatalf("Pushed = %+v, want one leaf", plan.Pushed)
+	}
+	return *plan.Pushed.Leaf
+}
+
+func dataLeaf(op FilterOp, value any, declared ...DataType) Filter {
+	return Filter{Op: op, Source: SourceData, Path: "n", Value: value, Declared: declared}
+}
+
+func rangeLeaf(op FilterOp, lo, hi any, declared ...DataType) Filter {
+	return Filter{Op: op, Source: SourceData, Path: "n", Values: []any{lo, hi}, Declared: declared}
+}
+
+func TestPlanPushdown_LeafView(t *testing.T) {
+	t.Run("a fractional operand on INTEGER is the folded whole number", func(t *testing.T) {
+		v := planLeaf(t, dataLeaf(FilterGt, json.Number("12.5"), Integer))
+		if v.Kind != LeafCompare || v.Op != FilterGt || v.Source != SourceData || v.Path != "n" {
+			t.Errorf("view = %+v, want a GT comparison of data field n", v)
+		}
+		if len(v.Numeric) != 1 {
+			t.Fatalf("Numeric = %+v, want one condition", v.Numeric)
+		}
+		c := v.Numeric[0]
+		if c.Type != Integer || c.Op != FilterGt || c.NotNull || c.Value.Cmp(mustDecimal(t, "12")) != 0 {
+			t.Errorf("Numeric[0] = {%s %s %s NotNull:%v}, want {INTEGER gt 12}", c.Type, c.Op, c.Value.Canonical(), c.NotNull)
+		}
+	})
+
+	t.Run("an operand above the type's range is a presence test", func(t *testing.T) {
+		v := planLeaf(t, dataLeaf(FilterLt, json.Number("1e400"), Double))
+		if len(v.Numeric) != 1 || !v.Numeric[0].NotNull {
+			t.Errorf("Numeric = %+v, want one NotNull condition", v.Numeric)
+		}
+	})
+
+	t.Run("a quoted and an unquoted number give the same view", func(t *testing.T) {
+		quoted := planLeaf(t, dataLeaf(FilterEq, "42", Integer, String))
+		bare := planLeaf(t, dataLeaf(FilterEq, json.Number("42"), Integer, String))
+		if !reflect.DeepEqual(quoted, bare) {
+			t.Errorf("views differ: %+v and %+v", quoted, bare)
+		}
+		if len(quoted.Numeric) != 1 || quoted.Numeric[0].Value.Cmp(mustDecimal(t, "42")) != 0 {
+			t.Errorf("Numeric = %+v, want one condition with value 42", quoted.Numeric)
+		}
+		if want := []OtherCondition{{Type: String, Value: "42"}}; !reflect.DeepEqual(quoted.Others, want) {
+			t.Errorf("Others = %+v, want %+v", quoted.Others, want)
+		}
+	})
+
+	t.Run("a date on creationDate is its first millisecond", func(t *testing.T) {
+		v := planLeaf(t, Filter{Op: FilterLt, Source: SourceMeta, Path: "creationDate", Value: "2024-01-01", Declared: []DataType{ZonedDateTime}})
+		want := []TemporalSubCondition{{Type: ZonedDateTime, Millis: 1704067200000, Op: FilterLt}}
+		if !reflect.DeepEqual(v.Temporal, want) {
+			t.Errorf("Temporal = %+v, want %+v", v.Temporal, want)
+		}
+		if v.ParsesStoredText() {
+			t.Error("ParsesStoredText is true for a meta field, which no backend stores as text to parse")
+		}
+	})
+
+	t.Run("character and boolean operands are parsed values", func(t *testing.T) {
+		if v := planLeaf(t, dataLeaf(FilterEq, "x", Character)); !reflect.DeepEqual(v.Others, []OtherCondition{{Type: Character, Value: 'x'}}) {
+			t.Errorf("Others = %+v, want the rune x", v.Others)
+		}
+		if v := planLeaf(t, dataLeaf(FilterEq, true, Boolean)); !reflect.DeepEqual(v.Others, []OtherCondition{{Type: Boolean, Value: true}}) {
+			t.Errorf("Others = %+v, want true", v.Others)
+		}
+	})
+
+	t.Run("a string operator carries its operand", func(t *testing.T) {
+		v := planLeaf(t, dataLeaf(FilterContains, "a%b", String))
+		if v.Kind != LeafStringOp || v.Op != FilterContains || v.Operand != "a%b" {
+			t.Errorf("view = %+v, want CONTAINS a%%b", v)
+		}
+	})
+
+	t.Run("a presence test is unary", func(t *testing.T) {
+		if v := planLeaf(t, dataLeaf(FilterIsNull, nil, String)); v.Kind != LeafUnary || v.Op != FilterIsNull {
+			t.Errorf("view = %+v, want a unary IS_NULL", v)
+		}
+	})
+
+	t.Run("a numeric range leaves the other families out", func(t *testing.T) {
+		v := planLeaf(t, rangeLeaf(FilterBetween, json.Number("1.5"), json.Number("2.50"), Integer))
+		if v.Kind != LeafBetween || v.Op != FilterBetween {
+			t.Errorf("view = %+v, want BETWEEN", v)
+		}
+		if v.NumericRange == nil {
+			t.Fatal("NumericRange is nil")
+		}
+		r := *v.NumericRange
+		if !reflect.DeepEqual(r.Types, []DataType{Integer}) || r.Lo.Cmp(mustDecimal(t, "1.5")) != 0 || r.Hi.Cmp(mustDecimal(t, "2.5")) != 0 {
+			t.Errorf("NumericRange = %v [%s, %s], want [INTEGER] [1.5, 2.5]", r.Types, r.Lo.Canonical(), r.Hi.Canonical())
+		}
+		if v.StringRange != nil || len(v.TemporalRanges) != 0 {
+			t.Errorf("StringRange = %v, TemporalRanges = %v, want neither", v.StringRange, v.TemporalRanges)
+		}
+	})
+
+	t.Run("a string range leaves the numeric family out", func(t *testing.T) {
+		v := planLeaf(t, rangeLeaf(FilterBetweenInclusive, "a", "b", Integer, String))
+		if v.NumericRange != nil {
+			t.Errorf("NumericRange = %+v, want nil: the bounds are not numbers", v.NumericRange)
+		}
+		if v.StringRange == nil || *v.StringRange != (StringRange{Lo: "a", Hi: "b"}) {
+			t.Errorf("StringRange = %+v, want [a, b]", v.StringRange)
+		}
+	})
+
+	t.Run("a temporal range is floored milliseconds per type", func(t *testing.T) {
+		v := planLeaf(t, rangeLeaf(FilterBetween, "2024-01-01", "2024-01-02", ZonedDateTime))
+		want := []TemporalRange{{Type: ZonedDateTime, LoMillis: 1704067200000, HiMillis: 1704153600000}}
+		if !reflect.DeepEqual(v.TemporalRanges, want) {
+			t.Errorf("TemporalRanges = %+v, want %+v", v.TemporalRanges, want)
+		}
+	})
+}
+
+func TestLeafView_ParsesStoredText(t *testing.T) {
+	const id = "7d444840-9dc0-11d1-b245-5ffdce74fad2"
+	cases := []struct {
+		name   string
+		filter Filter
+		want   bool
+	}{
+		{"temporal comparison", dataLeaf(FilterGt, "2024-01-01", LocalDate), true},
+		{"temporal range", rangeLeaf(FilterBetween, "2024-01-01", "2024-01-02", LocalDate), true},
+		{"uuid", dataLeaf(FilterEq, id, UUIDType), true},
+		{"time uuid", dataLeaf(FilterEq, id, TimeUUIDType), true},
+		{"uuid beside a string", dataLeaf(FilterEq, id, String, UUIDType), true},
+		{"plain string on a temporal or string field", dataLeaf(FilterEq, "abc", ZonedDateTime, String), false},
+		{"plain string on a uuid or string field", dataLeaf(FilterEq, "abc", UUIDType, String), false},
+		{"number", dataLeaf(FilterEq, json.Number("1"), Integer), false},
+		{"presence of a temporal field", dataLeaf(FilterNotNull, nil, LocalDate), false},
+		{"meta temporal", Filter{Op: FilterGt, Source: SourceMeta, Path: "creationDate", Value: "2024-01-01", Declared: []DataType{ZonedDateTime}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := planLeaf(t, tc.filter).ParsesStoredText(); got != tc.want {
+				t.Errorf("ParsesStoredText = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// What a planner receives is a copy: overwriting any of it changes neither the
+// residual of the same plan nor a later plan of the same filter.
+func TestPlanPushdown_ViewIsACopy(t *testing.T) {
+	// Every plan here is a superset plan, so each has a residual to check.
+	cases := []struct {
+		name    string
+		filter  Filter
+		match   string
+		corrupt func(*LeafView)
+	}{
+		{"numeric", dataLeaf(FilterEq, json.Number("42"), Integer), `{"n":42}`,
+			func(v *LeafView) { v.Numeric[0] = NumericSubCondition{} }},
+		{"temporal", dataLeaf(FilterEq, "2024-01-01", LocalDate), `{"n":"2024-01-01"}`,
+			func(v *LeafView) { v.Temporal[0] = TemporalSubCondition{} }},
+		{"other", dataLeaf(FilterEq, "x", Character), `{"n":"x"}`,
+			func(v *LeafView) { v.Others[0] = OtherCondition{Type: Character, Value: 'y'} }},
+		{"numeric range", rangeLeaf(FilterBetween, json.Number("1"), json.Number("3"), Integer), `{"n":2}`,
+			func(v *LeafView) { v.NumericRange.Types[0] = String; v.NumericRange.Hi = Decimal{} }},
+		{"temporal range", rangeLeaf(FilterBetweenInclusive, "2024-01-01", "2024-01-02", LocalDate), `{"n":"2024-01-01"}`,
+			func(v *LeafView) { v.TemporalRanges[0] = TemporalRange{} }},
+		{"string range", rangeLeaf(FilterBetween, "a", "c", String), `{"n":"b"}`,
+			func(v *LeafView) { *v.StringRange = StringRange{} }},
+	}
+	superset := func(LeafView) LeafClass { return LeafSuperset }
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, err := PlanPushdown(tc.filter, superset)
+			if err != nil {
+				t.Fatalf("PlanPushdown: %v", err)
+			}
+			before, err := PlanPushdown(tc.filter, superset)
+			if err != nil {
+				t.Fatalf("PlanPushdown: %v", err)
+			}
+			tc.corrupt(plan.Pushed.Leaf)
+			if !plan.Residual.Match([]byte(tc.match), EntityMeta{}) {
+				t.Errorf("Residual no longer matches %s after the view was overwritten", tc.match)
+			}
+			after, err := PlanPushdown(tc.filter, superset)
+			if err != nil {
+				t.Fatalf("PlanPushdown: %v", err)
+			}
+			if !reflect.DeepEqual(after.Pushed, before.Pushed) {
+				t.Errorf("a second plan gives %+v, want %+v", after.Pushed.Leaf, before.Pushed.Leaf)
+			}
+		})
+	}
+}

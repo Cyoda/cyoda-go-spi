@@ -40,6 +40,21 @@ MAINTAINING.md.
   `model_name`, `model_version`, `change_type`, `transaction_id`) are no
   longer recognised. Migration: build meta filters from the six names.
 
+### Added
+
+- **`PlanPushdown`: one split of a filter for storage plugins.** It returns
+  the tree to render in the plugin's query language and the filter to
+  re-check, from the plugin's classification of each leaf (`LeafResidual`,
+  `LeafSuperset`, `LeafExact`). A leaf is handed over as a `LeafView`, the
+  operand as the kernel resolved it against the declared types; a plugin
+  renders that instead of `Filter.Value`. The package doc states the contract:
+  a pushed predicate never under-selects.
+- **`NumericAdmissionOf`**: the rule of `AdmitsNumeric` per type as data, for
+  a plugin to render.
+- **`LimitNumericCondition`**: rewrites a numeric condition whose operand is
+  beyond a backend's numeric type into one within its limits, or decides it.
+  `Decimal.ExponentString` writes such an operand without expanding it.
+
 ## [0.9.1] - 2026-11-24
 
 ### Breaking

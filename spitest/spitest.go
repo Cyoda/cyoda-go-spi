@@ -136,15 +136,20 @@ func shouldCheckSkipKeys(runFlag string) bool {
 	return runFlag == ""
 }
 
-// skipIfRegistered calls t.Skipf if the current subtest's path suffix
-// appears in h.Skip. The suffix is t.Name() with the root test prefix
-// (everything up to and including the first '/') stripped.
+// skipKey is the Harness.Skip key of the subtest with the given t.Name(): the
+// name without the root test prefix (everything up to and including the first
+// '/').
+func skipKey(testName string) string {
+	if _, below, ok := strings.Cut(testName, "/"); ok {
+		return below
+	}
+	return testName
+}
+
+// skipIfRegistered calls t.Skipf if h.Skip has the key of the current subtest.
 func skipIfRegistered(t *testing.T, h Harness, tracker *skipTracker) {
 	t.Helper()
-	name := t.Name()
-	if idx := strings.Index(name, "/"); idx >= 0 {
-		name = name[idx+1:]
-	}
+	name := skipKey(t.Name())
 	if reason, ok := h.Skip[name]; ok {
 		tracker.recordMatch(name)
 		t.Skipf("skipped by plugin: %s", reason)

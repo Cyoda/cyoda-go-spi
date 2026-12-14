@@ -2,6 +2,7 @@ package spitest
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -33,7 +34,7 @@ func newTestView(docs []pushdownDoc) *pushdownView {
 // kernel defines a match, so it has to agree, and a case that selects nothing
 // could not see a lost row.
 func TestPushdownCorpus_NamedCasesMatchKernel(t *testing.T) {
-	view := newTestView(namedPushdownDocs())
+	view := newTestView(namedPushdownDocs(namedPushdownCases))
 	for _, c := range namedPushdownCases {
 		t.Run(c.name, func(t *testing.T) {
 			require.NotEmpty(t, c.checks)
@@ -52,7 +53,7 @@ func TestPushdownCorpus_NamedCasesMatchKernel(t *testing.T) {
 // Every stored value is one that every backend can store: cyoda-go refuses the
 // others before they reach a store.
 func TestPushdownCorpus_StoredValuesAreStorable(t *testing.T) {
-	docs := slices.Concat(namedPushdownDocs(), pushdownDocs(), longNumberDocs())
+	docs := slices.Concat(namedPushdownDocs(namedPushdownCases), pushdownDocs(), longNumberDocs())
 	require.NotEmpty(t, docs)
 	for _, d := range docs {
 		require.True(t, json.Valid(d.data()), "%s is not JSON", d)
@@ -78,21 +79,41 @@ func TestPushdownCorpus_GeneratedFilters(t *testing.T) {
 			if err != nil {
 				t.Errorf("%s is not valid: %v", describeFilter(f), err)
 			}
-			tally.add(pushdownVerdict{evaluated: err == nil, matches: len(got)})
+			tally.add(f, pushdownVerdict{evaluated: err == nil, matches: len(got)})
 			collectFeatures(f, seen)
+			if len(got) > 0 && !isGroup(f) && f.Source == spi.SourceData {
+				seen[fmt.Sprintf("data %s %s selects", describeDeclared(f.Declared), f.Op)] = true
+			}
 		}
 		t.Log(tally)
 		require.NoError(t, tally.plausible())
 	}
 	run(newTestView(longNumberDocs()), longNumberFilters())
 	view := newTestView(pushdownDocs())
-	run(view, pushdownFilters(rand.New(rand.NewPCG(pushdownSeed, 0)), view.rows[0].meta))
+	filters := pushdownFilters(rand.New(rand.NewPCG(pushdownSeed, 0)), view.rows[0].meta)
+	run(view, filters)
+
+	// Every type a request can compare, alone. A type added to the SPI is
+	// missing here until the corpus has it.
+	for typ := spi.DataType(0); typ.String() != "UNKNOWN"; typ++ {
+		if _, err := spi.ClassifyType([]spi.DataType{typ}); err != nil {
+			continue // no comparison: NULL and BYTE_ARRAY
+		}
+		for _, op := range []spi.FilterOp{spi.FilterEq, spi.FilterNe, spi.FilterIsNull, spi.FilterNotNull} {
+			require.True(t, seen[fmt.Sprintf("data [%s] %s", typ, op)], "no generated filter has the op %s on a [%s] field", op, typ)
+		}
+	}
+	for _, declared := range temporalDeclared {
+		for _, op := range slices.Concat(compareOps, rangeOps, stringOps) {
+			require.True(t, seen[fmt.Sprintf("data %s %s selects", describeDeclared(declared), op)],
+				"no generated %s filter on a %s field selects a row", op, describeDeclared(declared))
+		}
+	}
 
 	for _, want := range []string{
 		"op eq", "op ne", "op gt", "op gte", "op lt", "op lte", "op between", "op between_inclusive",
 		"op contains", "op starts_with", "op ends_with", "op is_null", "op not_null", "op and", "op or", "op not",
-		"[INTEGER]", "[LONG]", "[BIG_INTEGER]", "[UNBOUND_INTEGER]", "[DOUBLE]", "[BIG_DECIMAL]", "[UNBOUND_DECIMAL]",
-		"[STRING]", "[CHARACTER]", "[BOOLEAN]", "[UUID_TYPE]", "[INTEGER, STRING]", "[LONG, DOUBLE]", "[ZONED_DATE_TIME, STRING]",
+		"[INTEGER, STRING]", "[LONG, DOUBLE]", "[ZONED_DATE_TIME, STRING]",
 		"path v", "path a.b", "path tags[0]", "path obj.0", "path tags[*]",
 		"path id", "path state", "path transitionForLatestSave", "path transactionId", "path creationDate", "path lastUpdateTime",
 		"json.Number operand", "quoted number operand",
@@ -111,6 +132,9 @@ func collectFeatures(f spi.Filter, seen map[string]bool) {
 	}
 	seen["path "+f.Path] = true
 	seen[describeDeclared(f.Declared)] = true
+	if f.Source == spi.SourceData {
+		seen[fmt.Sprintf("data %s %s", describeDeclared(f.Declared), f.Op)] = true
+	}
 	for _, v := range append([]any{f.Value}, f.Values...) {
 		switch x := v.(type) {
 		case json.Number:
@@ -120,6 +144,70 @@ func collectFeatures(f spi.Filter, seen map[string]bool) {
 				seen["quoted number operand"] = true
 			}
 		}
+	}
+}
+
+// Every leaf on a date field has the coercion a backend is handed for one.
+func TestPushdownCorpus_TemporalLeavesAreStamped(t *testing.T) {
+	for _, declared := range temporalDeclared {
+		for _, f := range []spi.Filter{
+			compareLeaf(spi.FilterGte, "a.b", "2024-09-09", declared...),
+			rangeLeaf(spi.FilterBetween, "tags[0]", "2024", "2025", declared...),
+			presenceLeaf(spi.FilterNotNull, "tags[*]", declared...),
+		} {
+			require.Equal(t, spi.CoerceTemporal, f.Coercion, describeFilter(f))
+			require.Equal(t, declared, f.Declared)
+		}
+	}
+	require.Equal(t, spi.CoerceNone, compareLeaf(spi.FilterEq, "v", "a", spi.String).Coercion)
+	require.Equal(t, spi.CoerceTemporal, metaLeaf(spi.FilterEq, "creationDate", "2024").Coercion)
+}
+
+// The sample has the filters that a random choice could leave out.
+func TestPushdownCorpus_SampleCoversEveryLeafKind(t *testing.T) {
+	view := newTestView(pushdownDocs())
+	rng := rand.New(rand.NewPCG(pushdownSeed, 0))
+	filters := pushdownFilters(rng, view.rows[0].meta)
+	sample := sampleFilters(rng, view, filters, pushdownSample)
+	require.Len(t, sample, pushdownSample)
+
+	in := map[string]bool{}
+	all, kinds := map[string]bool{}, map[string]bool{}
+	for _, f := range sample {
+		in[describeFilter(f)] = true
+		kinds[fmt.Sprint(f.Op, f.Source, f.Path, f.Declared)] = true
+	}
+	for _, f := range filters {
+		if isGroup(f) {
+			continue
+		}
+		all[fmt.Sprint(f.Op, f.Source, f.Path, f.Declared)] = true
+	}
+	for k := range all {
+		require.True(t, kinds[k], "the sample has no leaf %s", k)
+	}
+	for _, f := range namedFiltersOnV() {
+		require.True(t, in[describeFilter(f)], describeFilter(f))
+		ids, err := view.kernel(f)
+		require.NoError(t, err)
+		if !strings.Contains(describeFilter(f), "LongLiteral") {
+			require.NotEmpty(t, ids, "%s selects nothing in the corpus", describeFilter(f))
+		}
+	}
+	for _, s := range storedTexts {
+		f := compareLeaf(spi.FilterStartsWith, "v", s, spi.String)
+		require.True(t, in[describeFilter(f)], describeFilter(f))
+	}
+}
+
+// The values of a skipped case are not stored.
+func TestPushdownCorpus_SkippedCases(t *testing.T) {
+	require.Equal(t, "Searcher/Boundary", skipKey("TestConformance/Searcher/Boundary"))
+	h := Harness{Skip: map[string]string{"Searcher/Boundary/StoredAboveFloat64": "reason", "Other/QuotedBoolean": "reason"}}
+	cases := unskippedCases(h, "Searcher/Boundary")
+	require.Len(t, cases, len(namedPushdownCases)-1)
+	for _, d := range namedPushdownDocs(cases) {
+		require.NotEqual(t, "StoredAboveFloat64", d.path)
 	}
 }
 
@@ -198,11 +286,22 @@ func TestPushdownCorpus_LongLiteralsAreAbbreviated(t *testing.T) {
 // A fuzz input becomes a filter only when its operands can be sent: text that
 // is valid UTF-8 without U+0000, and an unquoted operand that is a JSON value.
 func TestPushdownCorpus_FuzzFilter(t *testing.T) {
-	for _, s := range pushdownFuzzSeeds {
+	seen := map[string]bool{}
+	for _, s := range pushdownFuzzSeeds() {
 		f, ok := fuzzPushdownFilter(s)
 		require.True(t, ok, "%+v", s)
 		_, err := spi.Prepare(f)
 		require.NoError(t, err, describeFilter(f))
+		collectFeatures(f, seen)
+	}
+	for _, op := range append(slices.Clone(fuzzOps), spi.FilterAnd, spi.FilterOr, spi.FilterNot) {
+		require.True(t, seen["op "+string(op)], "no seed has the op %s", op)
+	}
+	for _, field := range fuzzFields {
+		require.True(t, seen["path "+field], "no seed has the field %s", field)
+	}
+	for _, declared := range fuzzDeclared {
+		require.True(t, seen[describeDeclared(declared)], "no seed has the declared types %s", describeDeclared(declared))
 	}
 	for _, bad := range []string{"\x00", "a\x00b", "\xff"} {
 		_, ok := fuzzPushdownFilter(pushdownFuzzInput{a: bad, b: "1"})

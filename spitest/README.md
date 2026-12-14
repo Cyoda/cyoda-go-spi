@@ -32,7 +32,7 @@ backend with the filter kernel (`spi.Prepare` and `PreparedFilter.Match`).
 `Searcher/Boundary` is part of `StoreFactoryConformance`. Each of its cases
 stores a few documents, runs a filter through `Search` and expects the rows
 the case names. A case is skipped on its own, with the key
-`Searcher/Boundary/<case>`.
+`Searcher/Boundary/<case>`; its documents are then not stored.
 
 `PushdownSoundness` is a test of its own that your plugin calls. It runs the
 same cases and several thousand generated filters, over the committed state,
@@ -53,9 +53,10 @@ func TestPushdownSoundness(t *testing.T) {
 ```
 
 `Candidates` returns the ids your pushed predicate selects before any
-re-check in Go, and whether the plan is exact (nothing is re-checked). Leave
-it nil if your backend pushes nothing; then only `Search` is compared. The
-random choices have a fixed seed, which the run logs.
+re-check in Go, and whether the plan is exact (nothing is re-checked). The run
+fails if no plan is exact: a presence test, at least, can be. Leave it nil if
+your backend pushes nothing; then only `Search` is compared, and the run logs
+that. The random choices have a fixed seed, which the run logs too.
 
 `FuzzPushdown` makes the same comparisons for filters that Go's fuzzing engine
 makes up, over the committed state. Without `-fuzz` it runs its seed inputs.

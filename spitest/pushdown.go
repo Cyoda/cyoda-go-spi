@@ -33,13 +33,15 @@ type PushdownHarness struct {
 	// It is called outside a transaction only: there the pushed predicate
 	// answers alone, while a transaction's own writes may be merged in
 	// afterwards. Nil for a backend that pushes nothing; then only Search is
-	// compared.
+	// compared. A backend that pushes has some exact plan, at least for a
+	// presence test.
 	Candidates func(ctx context.Context, model spi.ModelRef, f spi.Filter, pit *time.Time) (ids []string, exact bool, err error)
 }
 
 const (
 	// pushdownSample is how many generated filters run in a transaction and at
-	// a point in time. All of them run over the committed state.
+	// a point in time (see sampleFilters). All of them run over the committed
+	// state.
 	pushdownSample = 1500
 
 	// A generated run is worth its time only when its filters are evaluated
@@ -67,9 +69,12 @@ const (
 func PushdownSoundness(t *testing.T, h PushdownHarness) {
 	t.Helper()
 	checkPushdownHarness(t, h)
+	if h.Candidates == nil {
+		t.Log("PushdownHarness.Candidates is nil: pushed predicates are not compared, only Search")
+	}
 
 	t.Run("Named", func(t *testing.T) {
-		view := seedNamedCases(t, h)
+		view := seedNamedCases(t, h, namedPushdownCases)
 		for _, c := range namedPushdownCases {
 			t.Run(c.name, func(t *testing.T) { view.checkNamed(t, c) })
 		}
@@ -77,18 +82,20 @@ func PushdownSoundness(t *testing.T, h PushdownHarness) {
 	t.Run("Generated", func(t *testing.T) {
 		corpus := seedPushdownCorpus(t, h)
 		rng := rand.New(rand.NewPCG(pushdownSeed, 0))
-		filters := pushdownFilters(rng, corpus.committed.rows[0].meta)
-		sample := make([]spi.Filter, pushdownSample)
-		for i := range sample {
-			sample[i] = pick(rng, filters)
-		}
+		anchor := corpus.committed.rows[0].meta
+		require.NotEmpty(t, anchor.TransactionID, "the store returns no TransactionID for an entity saved in a transaction")
+		filters := pushdownFilters(rng, anchor)
+		sample := sampleFilters(rng, corpus.committed, filters, pushdownSample)
 		t.Run("LongNumbers", func(t *testing.T) {
 			model := pushdownModel(t, h)
 			rows := savePushdownDocs(t, h, model, longNumberDocs())
 			openView(t, "long numbers", h, h.Ctx, model, rows, nil).checkGenerated(t, longNumberFilters())
 		})
 		t.Run("Committed", func(t *testing.T) {
-			corpus.committed.checkGenerated(t, filters)
+			tally := corpus.committed.checkGenerated(t, filters)
+			if h.Candidates != nil && tally.exact == 0 {
+				t.Error("no filter has an exact plan, so no exact plan was compared: Candidates reports a plan as exact when no row is re-checked, as for a presence test")
+			}
 			corpus.committed.checkLimit(t)
 		})
 		t.Run("PointInTime", func(t *testing.T) {
@@ -105,15 +112,21 @@ func PushdownSoundness(t *testing.T, h PushdownHarness) {
 
 // FuzzPushdown makes the three comparisons of [PushdownSoundness] for filters
 // the fuzzing engine makes up, over the committed state of the same corpus.
+//
+// The store gives every run new ids and instants. A failing input on id,
+// transactionId, creationDate or lastUpdateTime may therefore pass when it is
+// run again; the failure message has the filter and the rows.
 func FuzzPushdown(f *testing.F, h PushdownHarness) {
 	f.Helper()
 	checkPushdownHarness(f, h)
 	view := seedPushdownCorpus(f, h).committed
-	for _, s := range pushdownFuzzSeeds {
-		f.Add(s.op, s.declared, s.field, s.a, s.b, s.quoted)
+	for _, s := range pushdownFuzzSeeds() {
+		f.Add(s.op, s.declared, s.field, s.shape, s.other, s.a, s.b, s.quoted)
 	}
-	f.Fuzz(func(t *testing.T, op, declared, field uint8, a, b string, quoted bool) {
-		filter, ok := fuzzPushdownFilter(pushdownFuzzInput{op: op, declared: declared, field: field, a: a, b: b, quoted: quoted})
+	f.Fuzz(func(t *testing.T, op, declared, field, shape, other uint8, a, b string, quoted bool) {
+		filter, ok := fuzzPushdownFilter(pushdownFuzzInput{
+			op: op, declared: declared, field: field, shape: shape, other: other, a: a, b: b, quoted: quoted,
+		})
 		if !ok {
 			t.Skip("no request can carry this filter")
 		}
@@ -136,14 +149,23 @@ func checkPushdownHarness(t testing.TB, h PushdownHarness) {
 // testSearcherBoundary holds Search to the named cases. Every case is a
 // subtest of its own under "Searcher/Boundary", so a backend skips one with
 // the key "Searcher/Boundary/<case>". They share one model and one
-// transaction of writes.
+// transaction of writes, without the values of a skipped case: the backend may
+// not be able to store them.
 func testSearcherBoundary(tracker *skipTracker) func(*testing.T, Harness) {
 	return func(t *testing.T, h Harness) {
-		view := seedNamedCases(t, PushdownHarness{Factory: h.Factory, Ctx: tenantContext(h.NewTenant())})
+		view := seedNamedCases(t, PushdownHarness{Factory: h.Factory, Ctx: tenantContext(h.NewTenant())}, unskippedCases(h, skipKey(t.Name())))
 		for _, c := range namedPushdownCases {
 			runSubtest(t, h, tracker, c.name, func(t *testing.T, _ Harness) { view.checkNamed(t, c) })
 		}
 	}
+}
+
+// unskippedCases are the named cases that h does not skip below parent.
+func unskippedCases(h Harness, parent string) []pushdownCase {
+	return slices.DeleteFunc(slices.Clone(namedPushdownCases), func(c pushdownCase) bool {
+		_, skipped := h.Skip[parent+"/"+c.name]
+		return skipped
+	})
 }
 
 // --- A state of the store and the answers over it --------------------------
@@ -355,7 +377,7 @@ type pushdownTally struct {
 	filters, evaluated, selecting, exact int
 }
 
-func (c *pushdownTally) add(v pushdownVerdict) {
+func (c *pushdownTally) add(f spi.Filter, v pushdownVerdict) {
 	c.filters++
 	if v.evaluated {
 		c.evaluated++
@@ -363,7 +385,7 @@ func (c *pushdownTally) add(v pushdownVerdict) {
 	if v.matches > 0 {
 		c.selecting++
 	}
-	if v.exact {
+	if v.exact && hasLeaf(f) { // a filter without a leaf needs no plan
 		c.exact++
 	}
 }
@@ -389,14 +411,14 @@ func (c pushdownTally) plausible() error {
 }
 
 // checkGenerated runs the filters over v.
-func (v *pushdownView) checkGenerated(t *testing.T, filters []spi.Filter) {
+func (v *pushdownView) checkGenerated(t *testing.T, filters []spi.Filter) pushdownTally {
 	t.Helper()
 	start := time.Now()
 	var tally pushdownTally
 	failing := 0
 	for _, f := range filters {
 		verdict := v.check(f)
-		tally.add(verdict)
+		tally.add(f, verdict)
 		if verdict.problem == "" {
 			continue
 		}
@@ -415,16 +437,21 @@ func (v *pushdownView) checkGenerated(t *testing.T, filters []spi.Filter) {
 	if err := tally.plausible(); err != nil {
 		t.Errorf("%s: %v", v.name, err)
 	}
+	return tally
 }
 
 // checkLimit holds Search to its row limit for a filter that a backend may
-// answer in its query language alone, and for one the kernel always decides:
-// the two bound their rows in different places.
+// answer in its query language alone, for one it cannot push at all, and for
+// one of which it can push a part: the rows are bounded in different places. Of
+// the last filter's two leaves the kernel decides one, and that one drops most
+// of the rows the other selects. A limit on the pushed part cuts off matches.
 func (v *pushdownView) checkLimit(t *testing.T) {
 	t.Helper()
 	for _, f := range []spi.Filter{
 		compareLeaf(spi.FilterStartsWith, "v", "a", spi.String),
 		compareLeaf(spi.FilterNe, "v", "a", spi.String),
+		groupOf(spi.FilterAnd,
+			compareLeaf(spi.FilterStartsWith, "v", "a", spi.String), compareLeaf(spi.FilterIContains, "v", "BC", spi.String)),
 	} {
 		kernel, err := v.kernel(f)
 		require.NoError(t, err)
@@ -503,10 +530,10 @@ func openView(t testing.TB, name string, h PushdownHarness, ctx context.Context,
 	return v
 }
 
-func seedNamedCases(t testing.TB, h PushdownHarness) *pushdownView {
+func seedNamedCases(t testing.TB, h PushdownHarness, cases []pushdownCase) *pushdownView {
 	t.Helper()
 	model := pushdownModel(t, h)
-	rows := savePushdownDocs(t, h, model, namedPushdownDocs())
+	rows := savePushdownDocs(t, h, model, namedPushdownDocs(cases))
 	return openView(t, "named cases", h, h.Ctx, model, rows, nil)
 }
 

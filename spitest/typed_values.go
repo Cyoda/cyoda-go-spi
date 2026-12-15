@@ -52,7 +52,7 @@ var temporalTypes = []spi.DataType{spi.Year, spi.YearMonth, spi.LocalDate, spi.L
 
 // mixedStore is a model that holds mixedValues, each at the paths "v" and
 // "in.v", in alternating states of which one is empty. Every entity but one was
-// saved before at.
+// saved before at, and each of those has a whole number of its own at "n".
 type mixedStore struct {
 	ctx   context.Context
 	store spi.EntityStore
@@ -69,9 +69,9 @@ func seedMixedStore(t *testing.T, h Harness) mixedStore {
 			es, err := h.Factory.EntityStore(txCtx)
 			require.NoError(t, err)
 			for i, v := range values {
-				data := `{"kind":"k"}`
+				data := fmt.Sprintf(`{"n":%d}`, i+1)
 				if v != "" {
-					data = fmt.Sprintf(`{"kind":"k","v":%s,"in":{"v":%s}}`, v, v)
+					data = fmt.Sprintf(`{"n":%d,"v":%s,"in":{"v":%s}}`, i+1, v, v)
 				}
 				_, err := es.Save(txCtx, &spi.Entity{
 					Meta: spi.EntityMeta{ID: newID(), ModelRef: m.model, State: []string{"", "open"}[i%2]},
@@ -110,7 +110,7 @@ func (m mixedStore) entities(t *testing.T, pit *time.Time) []*spi.Entity {
 }
 
 // kernelOrder sorts entities as [spi.LessByOrder] does, with ties in the
-// backend's own order of entity ids.
+// backend's own order of entity ids, ascending. An order by "id" is one tie.
 func kernelOrder(h Harness, entities []*spi.Entity, order []spi.OrderSpec) []*spi.Entity {
 	sorted := slices.Clone(entities)
 	slices.SortFunc(sorted, func(a, b *spi.Entity) int {
@@ -221,13 +221,17 @@ func testOrderedMetadata(read orderedReader) func(*testing.T, Harness) {
 		require.Len(t, stamps, 5, "five commits have five stamps")
 		require.Equal(t, 1, withoutTx, "a save outside a transaction has no transaction id")
 
-		for _, field := range []string{"creationDate", "lastUpdateTime", "state", "transitionForLatestSave", "transactionId"} {
+		for _, field := range spi.MetaFieldNames() {
 			mf, ok := spi.ResolveMetaField(field)
 			require.True(t, ok)
 			for _, desc := range []bool{false, true} {
 				order := []spi.OrderSpec{{Source: spi.SourceMeta, Path: field, Kind: mf.Kind, Type: mf.Type, Desc: desc}}
 				got := read(t, c.ctx, store, model, order, nil)
-				if problem := orderProblem(got, kernelOrder(h, all, order)); problem != "" {
+				want := kernelOrder(h, all, order)
+				if field == "id" && desc {
+					slices.Reverse(want) // kernelOrder has the ids ascending
+				}
+				if problem := orderProblem(got, want); problem != "" {
 					t.Errorf("by %s, descending %v: %s", field, desc, problem)
 				}
 			}
@@ -310,15 +314,21 @@ func testSearcherMetaDatePrecision(t *testing.T, h Harness) {
 
 // --- Grouping --------------------------------------------------------------
 
-// groupTally is one group of the kernel's tally: its size, and the sum over it.
-type groupTally struct {
-	count int64
-	sum   *spi.AggregateAccumulator
+// sumOf is the sum of the samples at field, under the field's name.
+func sumOf(field string) spi.AggregateExpr {
+	return spi.AggregateExpr{Op: spi.AggSum, Field: field, Alias: field}
 }
 
-// kernelTally groups entities in process, by [spi.GroupKeyValue], and adds up
-// [spi.AggregateSample] at field.
-func kernelTally(t *testing.T, entities []*spi.Entity, groupBy []spi.GroupExpr, field string) map[string]groupTally {
+// groupTally is one group of the kernel's tally: its size, and the aggregates
+// over it by alias.
+type groupTally struct {
+	count      int64
+	aggregates map[string]*spi.AggregateAccumulator
+}
+
+// kernelTally groups entities in process, by [spi.GroupKeyValue], and
+// aggregates the samples [spi.AggregateSample] reads.
+func kernelTally(t *testing.T, entities []*spi.Entity, groupBy []spi.GroupExpr, aggs []spi.AggregateExpr) map[string]groupTally {
 	t.Helper()
 	tally := map[string]groupTally{}
 	for _, e := range entities {
@@ -329,24 +339,29 @@ func kernelTally(t *testing.T, entities []*spi.Entity, groupBy []spi.GroupExpr, 
 			require.NoError(t, err)
 		}
 		name := describeKey(key)
-		group := tally[name]
-		if group.sum == nil {
-			group.sum = spi.NewAggregateAccumulator(spi.AggSum)
+		group, ok := tally[name]
+		if !ok {
+			group.aggregates = map[string]*spi.AggregateAccumulator{}
+			for _, a := range aggs {
+				group.aggregates[a.Alias] = spi.NewAggregateAccumulator(a.Op)
+			}
 		}
 		group.count++
-		if x, ok := spi.AggregateSample(e.Data, field); ok {
-			group.sum.Observe(x)
+		for _, a := range aggs {
+			if x, ok := spi.AggregateSample(e.Data, a.Field); ok {
+				group.aggregates[a.Alias].Observe(x)
+			}
 		}
 		tally[name] = group
 	}
 	return tally
 }
 
-// tallyProblem is "" when buckets are the groups of want, with the sum under
-// alias where it is not empty. A backend adds the samples in an order of its
-// own, so a sum may differ in the last digits. A sum that is not finite is one
-// the backend did not compute ([spi.GroupedAggregateBucket]).
-func tallyProblem(buckets []spi.GroupedAggregateBucket, want map[string]groupTally, alias string) string {
+// compareTally holds buckets to the groups and the aggregates of want. problem
+// is "" when they agree. notFinite counts the aggregates that are no finite
+// number: the backend did not compute those, and the caller's tally does
+// ([spi.GroupedAggregateBucket]).
+func compareTally(buckets []spi.GroupedAggregateBucket, want map[string]groupTally) (problem string, notFinite int) {
 	var problems []string
 	seen := map[string]bool{}
 	for _, b := range buckets {
@@ -362,16 +377,20 @@ func tallyProblem(buckets []spi.GroupedAggregateBucket, want map[string]groupTal
 			problems = append(problems, fmt.Sprintf("the group %s counts %d, want %d", key, b.Count, group.count))
 		}
 		seen[key] = true
-		if alias == "" {
-			continue
-		}
-		sum, hasSum := group.sum.Result()
-		got, ok := b.Aggregations[alias].(float64)
-		if ok && (math.IsInf(got, 0) || math.IsNaN(got)) {
-			continue
-		}
-		if ok != hasSum || ok && math.Abs(got-sum) > 1e-12*math.Abs(sum) {
-			problems = append(problems, fmt.Sprintf("the group %s has the sum %v, want %v (present: %v)", key, b.Aggregations[alias], sum, hasSum))
+		for alias, aggregate := range group.aggregates {
+			got, present := b.Aggregations[alias]
+			if x, ok := got.(float64); ok && (math.IsInf(x, 0) || math.IsNaN(x)) {
+				notFinite++
+				continue
+			}
+			wanted, hasSample := aggregate.Result()
+			if !present || !isAggregate(got, wanted, hasSample) {
+				expected := "nil"
+				if hasSample {
+					expected = fmt.Sprintf("float64 %v", wanted)
+				}
+				problems = append(problems, fmt.Sprintf("the group %s has the aggregate %s = %T %v (present: %v), want %s", key, alias, got, got, present, expected))
+			}
 		}
 	}
 	for key := range want {
@@ -380,18 +399,30 @@ func tallyProblem(buckets []spi.GroupedAggregateBucket, want map[string]groupTal
 		}
 	}
 	slices.Sort(problems)
-	return strings.Join(problems, "\n")
+	return strings.Join(problems, "\n"), notFinite
+}
+
+// isAggregate reports whether got stands for the kernel's aggregate want, nil
+// where the group has no sample. A backend adds the samples in an order of its
+// own, so a sum may differ in the last digits.
+func isAggregate(got any, want float64, hasSample bool) bool {
+	if !hasSample {
+		return got == nil
+	}
+	x, ok := got.(float64)
+	return ok && math.Abs(x-want) <= 1e-12*math.Abs(want)
 }
 
 // testGroupedAggregatorMixedValues holds native groups over values of every
 // kind to the kernel's tally: the dates of the field's types under one key per
-// value, all other text as it is, numbers by value, and a sum over all the
-// spellings of a group. A backend may decline a request.
+// value, all other text as it is, and numbers by value. The sum at "n", which
+// differs per entity, is wrong if one spelling of a group is left out of it;
+// the sum at "v", the grouped value, has no sample in a group that holds no
+// number. A backend may decline a request.
 func testGroupedAggregatorMixedValues(t *testing.T, h Harness) {
 	m := seedMixedStore(t, h)
 	aggregator := m.store.(spi.GroupedAggregator)
-	const alias = "sum"
-	requests, declined := 0, 0
+	requests, declined, aggregates, notFinite := 0, 0, 0, 0
 	for _, declared := range [][]spi.DataType{
 		{spi.String},
 		{spi.ZonedDateTime, spi.String, spi.Integer},
@@ -401,8 +432,7 @@ func testGroupedAggregatorMixedValues(t *testing.T, h Harness) {
 		path := spi.GroupExpr{Kind: spi.GroupExprDataPath, Path: "in.v", Declared: declared}
 		for _, groupBy := range [][]spi.GroupExpr{{path}, {{Kind: spi.GroupExprState}, path}} {
 			for _, pit := range []*time.Time{nil, &m.at} {
-				want := kernelTally(t, m.entities(t, pit), groupBy, "v")
-				for _, aggs := range [][]spi.AggregateExpr{nil, {{Op: spi.AggSum, Field: "v", Alias: alias}}} {
+				for _, aggs := range [][]spi.AggregateExpr{nil, {sumOf("n"), sumOf("v")}} {
 					got, err := aggregator.GroupedAggregate(m.ctx, m.model, groupBy, spi.Filter{},
 						spi.GroupedAggregationsOptions{MaxBuckets: 1000, PointInTime: pit, Aggregations: aggs})
 					requests++
@@ -411,18 +441,17 @@ func testGroupedAggregatorMixedValues(t *testing.T, h Harness) {
 						continue
 					}
 					require.NoError(t, err)
-					name := ""
-					if aggs != nil {
-						name = alias
-					}
-					if problem := tallyProblem(got, want, name); problem != "" {
-						t.Errorf("declared %v, %d dimensions, at an instant %v, sum %v:\n%s", declared, len(groupBy), pit != nil, aggs != nil, problem)
+					problem, skipped := compareTally(got, kernelTally(t, m.entities(t, pit), groupBy, aggs))
+					aggregates += len(got) * len(aggs)
+					notFinite += skipped
+					if problem != "" {
+						t.Errorf("declared %v, %d dimensions, at an instant %v, %d aggregates:\n%s", declared, len(groupBy), pit != nil, len(aggs), problem)
 					}
 				}
 			}
 		}
 	}
-	t.Logf("%d of %d requests declined: the caller's tally answers them", declined, requests)
+	t.Logf("%d of %d requests declined, %d of %d sums not finite: the caller's tally answers them", declined, requests, notFinite, aggregates)
 }
 
 // testGroupedAggregatorBoundCountsGroups: MaxBuckets bounds the groups, not the

@@ -10,36 +10,28 @@ import "time"
 // finer period, a finer value is not cut to a coarser one, and an offset-less
 // date-time is not read as UTC on a zoned field.
 //
-// Millis/zone convention: every zone-less type (Year, YearMonth, LocalDate,
-// LocalDateTime, LocalTime) is anchored to UTC when reduced to epoch-millis —
-// its wall-clock fields are read as if the zone were UTC. Only ZonedDateTime
-// carries a real instant (its offset is honoured). Two values are compared
-// only when they have the same type, so the anchor never decides an answer.
+// Precision and zone convention: a value keeps every digit it is written
+// with, to the nanosecond. Every zone-less type (Year, YearMonth, LocalDate,
+// LocalDateTime, LocalTime) is read on the UTC wall clock — its wall-clock
+// fields are placed at UTC. Only ZonedDateTime carries a real instant (its
+// offset is honoured). Two values are compared only when they have the same
+// type, so the anchor never decides an answer.
 
 // TemporalValue is a parsed date or time together with its type. It is
 // produced by ParseTemporalSubtype.
 type TemporalValue struct {
 	// Type is the date or time type of the value.
 	Type DataType
-	// wall holds the value's wall-clock fields placed at UTC. For every zone-less
-	// type this is the value itself; for a ZonedDateTime it is the local
-	// (offset-zone) wall time.
-	wall time.Time
-	// offsetSecs is the ZonedDateTime offset east of UTC in seconds. It is
-	// meaningful only while zoned is true.
-	offsetSecs int
-	// zoned is true only for a ZonedDateTime value.
-	zoned bool
+	// at is the value at full precision, in UTC: the wall-clock fields of a
+	// zone-less type, the instant of a ZonedDateTime.
+	at time.Time
 }
 
-// Millis returns the value as floored epoch-milliseconds, ready to feed
-// CompareTemporal. Zone-less subtypes are read at UTC; a live ZonedDateTime
-// honours its offset to yield the true instant.
-func (tv TemporalValue) Millis() int64 {
-	if tv.zoned {
-		return tv.wall.Add(-time.Duration(tv.offsetSecs) * time.Second).UnixMilli()
-	}
-	return tv.wall.UnixMilli()
+// At returns the value at full precision, in UTC. A zone-less type is read on
+// the UTC wall clock; a ZonedDateTime is its instant. Two values of one type
+// compare as their At values compare.
+func (tv TemporalValue) At() time.Time {
+	return tv.at
 }
 
 // epochYear, epochMonth and epochDay are java.time.LocalDate.EPOCH
@@ -113,7 +105,7 @@ func ParseTemporalSubtype(operand string, t DataType) (TemporalValue, bool) {
 				// Go anchors a time-only parse to year 0; move it to EPOCH.
 				w := time.Date(epochYear, epochMonth, epochDay,
 					tt.Hour(), tt.Minute(), tt.Second(), tt.Nanosecond(), time.UTC)
-				return TemporalValue{Type: LocalTime, wall: w}, true
+				return TemporalValue{Type: LocalTime, at: w}, true
 			}
 		}
 		return TemporalValue{}, false
@@ -141,13 +133,7 @@ func ParseTemporalSubtype(operand string, t DataType) (TemporalValue, bool) {
 		if err != nil {
 			return TemporalValue{}, false
 		}
-		_, off := tt.Zone()
-		return TemporalValue{
-			Type:       ZonedDateTime,
-			wall:       wallOf(tt),
-			offsetSecs: off,
-			zoned:      true,
-		}, true
+		return TemporalValue{Type: ZonedDateTime, at: tt.UTC()}, true
 
 	default:
 		return TemporalValue{}, false
@@ -157,7 +143,7 @@ func ParseTemporalSubtype(operand string, t DataType) (TemporalValue, bool) {
 // zoneLess builds a zone-less TemporalValue from a time.Time whose fields are
 // already the intended wall-clock values, re-anchored at UTC.
 func zoneLess(t DataType, tt time.Time) TemporalValue {
-	return TemporalValue{Type: t, wall: wallOf(tt)}
+	return TemporalValue{Type: t, at: wallOf(tt)}
 }
 
 // wallOf reads a time.Time's wall-clock fields (in its own location) and places
@@ -221,12 +207,13 @@ func ClassifyTemporalString(s string) (DataType, bool) {
 }
 
 // TemporalSubCondition is the date or time comparison of a leaf: the operand's
-// type, the operand as epoch-millis, and the leaf's operator. Millis feeds
-// CompareTemporal, against a stored value of the same type.
+// type, the operand at full precision ([TemporalValue.At]), and the leaf's
+// operator. It applies to a stored value of the same type only, compared with
+// [CompareTemporal].
 type TemporalSubCondition struct {
-	Type   DataType
-	Millis int64
-	Op     FilterOp
+	Type DataType
+	At   time.Time
+	Op   FilterOp
 }
 
 func isTemporalSubtype(t DataType) bool {

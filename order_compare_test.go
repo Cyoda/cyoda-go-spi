@@ -117,19 +117,28 @@ func TestLessByOrder_NumericAscDesc(t *testing.T) {
 	}
 }
 
-func TestLessByOrder_TemporalMsFloorTie(t *testing.T) {
-	// Two timestamps differing only in the sub-millisecond range must compare
-	// equal under the ms-floor Temporal kind and fall through to the
-	// entity_id tiebreaker (matching the SQL backends' floor-to-ms ORDER BY).
+// TestOrderTemporal_SubMillisecondOrders: a meta date orders at full
+// precision. Two dates 1µs apart order by time; the entity id breaks a tie
+// only when the dates are equal. The later date belongs to the entity whose id
+// sorts first, so an order that cut the dates would put it first.
+func TestOrderTemporal_SubMillisecondOrders(t *testing.T) {
 	base := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
-	a := &spi.Entity{Meta: spi.EntityMeta{ID: "aaa", CreationDate: base.Add(100 * time.Microsecond)}}
-	b := &spi.Entity{Meta: spi.EntityMeta{ID: "bbb", CreationDate: base.Add(900 * time.Microsecond)}}
+	earlier := &spi.Entity{Meta: spi.EntityMeta{ID: "bbb", CreationDate: base.Add(100 * time.Microsecond)}}
+	later := &spi.Entity{Meta: spi.EntityMeta{ID: "aaa", CreationDate: base.Add(101 * time.Microsecond)}}
 	specs := []spi.OrderSpec{{Path: "creationDate", Source: spi.SourceMeta, Kind: spi.OrderTemporal}}
-	if !spi.LessByOrder(a, b, specs) {
-		t.Fatal("ms-floor tie must fall through to entity_id tiebreaker (a < b)")
+	if !spi.LessByOrder(earlier, later, specs) {
+		t.Fatal("the earlier date must sort first ascending, whatever the entity ids")
 	}
-	if spi.LessByOrder(b, a, specs) {
-		t.Fatal("ms-floor tie must fall through to entity_id tiebreaker (b !< a)")
+	if spi.LessByOrder(later, earlier, specs) {
+		t.Fatal("the later date must not sort first ascending")
+	}
+	desc := []spi.OrderSpec{{Path: "creationDate", Source: spi.SourceMeta, Kind: spi.OrderTemporal, Desc: true}}
+	if !spi.LessByOrder(later, earlier, desc) {
+		t.Fatal("the later date must sort first descending")
+	}
+	tied := &spi.Entity{Meta: spi.EntityMeta{ID: "ccc", CreationDate: earlier.Meta.CreationDate}}
+	if !spi.LessByOrder(earlier, tied, specs) || spi.LessByOrder(tied, earlier, specs) {
+		t.Fatal("equal dates must fall through to the entity id (bbb < ccc)")
 	}
 }
 

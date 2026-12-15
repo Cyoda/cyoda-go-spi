@@ -40,6 +40,24 @@ MAINTAINING.md.
   a filter with `ErrOperandTypeMismatch`. Migration: render `LeafView` (never
   `Filter.Value`), let `Prepare`'s error through `Search` with `%w`, and send
   each operand as the JSON kind of the field's type.
+- **Temporal values compare at full precision; `Millis`, `ParseTemporalMillis`
+  removed; `TemporalSubCondition.At`, `TemporalRange.Lo/Hi` are `time.Time`**
+  (notified: cyoda/cyoda-go-cassandra#126). A date or time is compared
+  exactly as written or stamped, to the nanosecond, never cut to
+  milliseconds: an operand and a stored value that differ below a millisecond
+  are different, in a filter and in a sort on `creationDate` or
+  `lastUpdateTime` (`LessByOrder`, where the entity id breaks only a true
+  tie). `TemporalValue.At` replaces `TemporalValue.Millis`; it reads a
+  zone-less type on the UTC wall clock and a `ZONED_DATE_TIME` as its
+  instant, in UTC. `ParseZonedInstant` replaces `ParseTemporalMillis`.
+  `TemporalSubCondition.Millis` becomes `At`, and `TemporalRange.LoMillis` and
+  `HiMillis` become `Lo` and `Hi`. `CompareTemporal` takes two `time.Time`
+  values and no longer takes the `storedOK` and `cmpOK` flags, which had no
+  caller that set them false. The `Searcher/Boundary` case
+  `SubMillisecondDates` compares `Search` with the kernel over date-times
+  100ns apart. Migration: render the `time.Time` bounds at the precision the
+  store holds the value with; where the store or the expression cannot hold
+  it, classify the leaf `LeafSuperset` and let the kernel re-check.
 - **`NumericFloat` is removed.** It had no caller (notified:
   cyoda/cyoda-go-cassandra#126). Migration: use `JSONNumberFloat64` or a
   type switch.
@@ -86,9 +104,9 @@ MAINTAINING.md.
   numbers and text, boolean and string operands on a field of booleans and
   text, year and date operands on a field of both, date-time and string
   operands on a field of both, string operators on a field of dates and text,
-  an empty suffix, other spellings of a UUID, a `[0]` position on a value that
-  is no array, and text operands that hold U+0000 on a data field and on
-  `state`. Breaking because the cases fail
+  an empty suffix, other spellings of a UUID, date-times that differ below a
+  millisecond, a `[0]` position on a value that is no array, and text
+  operands that hold U+0000 on a data field and on `state`. Breaking because the cases fail
   on an implementor whose pushed predicate loses such a row (notified:
   cyoda/cyoda-go-cassandra#126). Migration: push only a predicate that selects
   every row the kernel matches (`PlanPushdown`), and re-check the rest.

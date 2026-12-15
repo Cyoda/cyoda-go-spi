@@ -210,9 +210,9 @@ func oracleRows() []evalRow {
 		{"zdt ne -> absent (null rule)", FilterNe, "2024-09-09T12:00:00Z", nil, []DataType{ZonedDateTime}, nil, false},
 
 		// --- temporal coarse subtypes (stored-side type-slot discipline) ----
-		// A LocalDate stored value is offset-less/date-only: ParseTemporalMillis
-		// cannot read it, so it must be classified to its natural subtype and
-		// matched only against the LOCAL_DATE sub-condition.
+		// A LocalDate stored value is offset-less and date-only: it is
+		// classified to its natural subtype and matched only against the
+		// LOCAL_DATE sub-condition.
 		{"local_date gte -> same date", FilterGte, "2024-09-09", nil, []DataType{LocalDate}, strp(`"2024-09-09"`), true},
 		{"local_date gte -> earlier date", FilterGte, "2024-09-09", nil, []DataType{LocalDate}, strp(`"2024-09-08"`), false},
 		{"local_date gte -> later date", FilterGte, "2024-09-09", nil, []DataType{LocalDate}, strp(`"2024-09-10"`), true},

@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // renderPush writes a pushed tree as "op(child,child)" for a group and
@@ -266,9 +267,9 @@ func TestPlanPushdown_LeafView(t *testing.T) {
 		}
 	})
 
-	t.Run("an instant on creationDate is its millisecond", func(t *testing.T) {
-		v := planLeaf(t, Filter{Op: FilterLt, Source: SourceMeta, Path: "creationDate", Value: "2024-01-01T00:00:00Z", Declared: []DataType{ZonedDateTime}})
-		want := []TemporalSubCondition{{Type: ZonedDateTime, Millis: 1704067200000, Op: FilterLt}}
+	t.Run("an instant on creationDate is kept to the nanosecond", func(t *testing.T) {
+		v := planLeaf(t, Filter{Op: FilterLt, Source: SourceMeta, Path: "creationDate", Value: "2024-01-01T01:00:00.000000001+01:00", Declared: []DataType{ZonedDateTime}})
+		want := []TemporalSubCondition{{Type: ZonedDateTime, At: time.Date(2024, time.January, 1, 0, 0, 0, 1, time.UTC), Op: FilterLt}}
 		if !reflect.DeepEqual(v.Temporal, want) {
 			t.Errorf("Temporal = %+v, want %+v", v.Temporal, want)
 		}
@@ -327,9 +328,11 @@ func TestPlanPushdown_LeafView(t *testing.T) {
 		}
 	})
 
-	t.Run("a temporal range is floored milliseconds per type", func(t *testing.T) {
-		v := planLeaf(t, rangeLeaf(FilterBetween, "2024-01-01T00:00:00Z", "2024-01-02T00:00:00Z", ZonedDateTime))
-		want := []TemporalRange{{Type: ZonedDateTime, LoMillis: 1704067200000, HiMillis: 1704153600000}}
+	t.Run("a temporal range keeps its bounds to the nanosecond", func(t *testing.T) {
+		v := planLeaf(t, rangeLeaf(FilterBetween, "2024-01-01T00:00:00.0000001Z", "2024-01-02T00:00:00.0009Z", ZonedDateTime))
+		want := []TemporalRange{{Type: ZonedDateTime,
+			Lo: time.Date(2024, time.January, 1, 0, 0, 0, 100, time.UTC),
+			Hi: time.Date(2024, time.January, 2, 0, 0, 0, 900_000, time.UTC)}}
 		if !reflect.DeepEqual(v.TemporalRanges, want) {
 			t.Errorf("TemporalRanges = %+v, want %+v", v.TemporalRanges, want)
 		}

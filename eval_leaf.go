@@ -79,14 +79,6 @@ type otherCond struct {
 	val any
 }
 
-// tempRange is one temporal BETWEEN: epoch-millis lo/hi for the type the two
-// bounds have. A stored value takes part only when its own type on the field
-// is that type.
-type tempRange struct {
-	typ    DataType
-	lo, hi int64
-}
-
 // Expansion is the once-per-query admission result of a single leaf. It is
 // opaque to callers — build it with ExpandLeaf and pass it to EvalLeaf.
 //
@@ -118,7 +110,7 @@ type Expansion struct {
 	numTypes   []DataType
 	numLo      Decimal
 	numHi      Decimal
-	tempRanges []tempRange
+	tempRanges []TemporalRange
 	strBetween bool
 	strLo      string
 	strHi      string
@@ -338,7 +330,7 @@ func expandCompare(op FilterOp, operand any, declared []DataType) (Expansion, er
 		case UUIDType:
 			e.others = []otherCond{{typ: UUIDType, val: ts.id}}
 		default: // a date or time type
-			e.temporal = []TemporalSubCondition{{Type: ts.typ, Millis: ts.temporal.Millis(), Op: op}}
+			e.temporal = []TemporalSubCondition{{Type: ts.typ, At: ts.temporal.At(), Op: op}}
 		}
 		return e, nil
 	}
@@ -367,7 +359,7 @@ func expandCompare(op FilterOp, operand any, declared []DataType) (Expansion, er
 // only decides the bound inclusivity applied at eval time (evalBetween). Both
 // bounds have one type on the field, one an ordering applies to. Numeric
 // bounds are compared with Decimal (no rounding, no double-widening); date and
-// time bounds as epoch-millis of their type; String bounds by bytes.
+// time bounds as values of their type at full precision; String bounds by bytes.
 func expandBetween(op FilterOp, lo, hi any, declared []DataType) (Expansion, error) {
 	mismatch := func() (Expansion, error) {
 		return Expansion{}, operandMismatch(op, []any{lo, hi}, declared)
@@ -405,7 +397,7 @@ func expandBetween(op FilterOp, lo, hi any, declared []DataType) (Expansion, err
 		if loTS.typ == String {
 			e.strBetween, e.strLo, e.strHi = true, lo.(string), hi.(string)
 		} else {
-			e.tempRanges = []tempRange{{typ: loTS.typ, lo: loTS.temporal.Millis(), hi: hiTS.temporal.Millis()}}
+			e.tempRanges = []TemporalRange{{Type: loTS.typ, Lo: loTS.temporal.At(), Hi: hiTS.temporal.At()}}
 		}
 		return e, nil
 	}
@@ -530,7 +522,7 @@ func (e Expansion) evalCompare(stored gjson.Result) (matched bool, hadCandidate 
 		}
 		if len(e.temporal) > 0 {
 			tc := e.temporal[0]
-			return CompareTemporal(tc.Op, ts.temporal.Millis(), true, tc.Millis, true), true
+			return CompareTemporal(tc.Op, ts.temporal.At(), tc.At), true
 		}
 		oc := e.others[0]
 		if oc.typ == UUIDType {
@@ -550,8 +542,8 @@ func (e Expansion) evalCompare(stored gjson.Result) (matched bool, hadCandidate 
 // evalBetween applies the precise range test, EXCLUSIVE for BETWEEN and
 // INCLUSIVE for BETWEEN_INCLUSIVE — the two share every admission step
 // (expandBetween) and differ only in the final bound comparison, done here via
-// rangeMatch/rangeMatchMs. A range is a positive operator: a stored value of
-// another type than the bounds' does not match.
+// rangeMatch. A range is a positive operator: a stored value of another type
+// than the bounds' does not match.
 func (e Expansion) evalBetween(stored gjson.Result) bool {
 	inclusive := e.op == FilterBetweenInclusive
 	switch stored.Type {
@@ -584,8 +576,8 @@ func (e Expansion) evalBetween(stored gjson.Result) bool {
 		if e.strBetween {
 			return rangeMatch(strings.Compare(e.strLo, s), strings.Compare(s, e.strHi), inclusive)
 		}
-		tr := e.tempRanges[0]
-		return rangeMatchMs(tr.lo, ts.temporal.Millis(), tr.hi, inclusive)
+		tr, at := e.tempRanges[0], ts.temporal.At()
+		return rangeMatch(tr.Lo.Compare(at), at.Compare(tr.Hi), inclusive)
 	}
 	return false
 }
@@ -599,15 +591,6 @@ func rangeMatch(loCmp, hiCmp int, inclusive bool) bool {
 		return loCmp <= 0 && hiCmp <= 0
 	}
 	return loCmp < 0 && hiCmp < 0
-}
-
-// rangeMatchMs is rangeMatch specialized for millisecond bounds, avoiding a
-// three-way-comparison allocation on the temporal hot path.
-func rangeMatchMs(lo, ms, hi int64, inclusive bool) bool {
-	if inclusive {
-		return lo <= ms && ms <= hi
-	}
-	return lo < ms && ms < hi
 }
 
 // evalStringOp applies a string operator to a textual stored value. The stored

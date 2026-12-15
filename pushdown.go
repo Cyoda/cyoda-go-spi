@@ -1,6 +1,9 @@
 package spi
 
-import "slices"
+import (
+	"slices"
+	"time"
+)
 
 // pushdown.go splits a filter into the part a storage plugin's query language
 // answers and the part the kernel re-checks. The split depends on the filter
@@ -62,10 +65,10 @@ type LeafView struct {
 	Path   string
 
 	// LeafCompare. A numeric condition carries its own op, which folding the
-	// operand to a type's whole numbers or range may change; a temporal
-	// condition carries Op; every condition in Others is compared with Op. A
-	// stored number also has to be one its condition's type admits
-	// ([NumericAdmissionOf]).
+	// operand to a type's whole numbers or range may change. A temporal
+	// condition carries its own op field too, which always equals Op. Every
+	// condition in Others is compared with Op. A stored number also has to be
+	// one its condition's type admits ([NumericAdmissionOf]).
 	Numeric  []NumericSubCondition
 	Temporal []TemporalSubCondition
 	Others   []OtherCondition
@@ -103,12 +106,12 @@ type NumericRange struct {
 	Lo, Hi Decimal
 }
 
-// TemporalRange holds the bounds of a range over one temporal type. Both
-// bounds are values of that type, as the epoch milliseconds of each
-// ([TemporalValue.Millis]); a stored value of another type takes no part.
+// TemporalRange holds the bounds of a range over one date or time type. Both
+// bounds are values of that type at full precision ([TemporalValue.At]); a
+// stored value of another type takes no part.
 type TemporalRange struct {
-	Type               DataType
-	LoMillis, HiMillis int64
+	Type   DataType
+	Lo, Hi time.Time
 }
 
 // StringRange holds the bounds of a range over text, in byte order.
@@ -312,9 +315,7 @@ func viewOf(n *preparedNode) LeafView {
 		if n.exp.family == familyNumber {
 			v.NumericRange = &NumericRange{Types: slices.Clone(n.exp.numTypes), Lo: n.exp.numLo, Hi: n.exp.numHi}
 		}
-		for _, r := range n.exp.tempRanges {
-			v.TemporalRanges = append(v.TemporalRanges, TemporalRange{Type: r.typ, LoMillis: r.lo, HiMillis: r.hi})
-		}
+		v.TemporalRanges = slices.Clone(n.exp.tempRanges)
 		if n.exp.strBetween {
 			v.StringRange = &StringRange{Lo: n.exp.strLo, Hi: n.exp.strHi}
 		}

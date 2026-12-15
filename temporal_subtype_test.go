@@ -5,12 +5,6 @@ import (
 	"time"
 )
 
-// utcMillis is a test helper: epoch-millis of the given wall-clock fields
-// interpreted at UTC (the anchor this kernel uses for every zone-less subtype).
-func utcMillis(year int, month time.Month, day, hour, min, sec int) int64 {
-	return time.Date(year, month, day, hour, min, sec, 0, time.UTC).UnixMilli()
-}
-
 // ---------------------------------------------------------------------------
 // ParseTemporalSubtype — per-subtype ISO-8601 acceptance (LeafFieldParser.kt)
 // ---------------------------------------------------------------------------
@@ -62,22 +56,30 @@ func TestTemporalParseSubtype_Acceptance(t *testing.T) {
 	}
 }
 
-func TestTemporalParseSubtype_Millis(t *testing.T) {
-	// Year anchors to Jan-1 at UTC midnight.
-	tv, ok := ParseTemporalSubtype("2024", Year)
-	if !ok || tv.Millis() != utcMillis(2024, time.January, 1, 0, 0, 0) {
-		t.Fatalf("Year millis: ok=%v millis=%d", ok, tv.Millis())
+// At is the value at full precision, in UTC: a zone-less type on the UTC wall
+// clock, a ZonedDateTime as its instant. No digit is cut.
+func TestTemporalParseSubtype_At(t *testing.T) {
+	cases := []struct {
+		operand string
+		typ     DataType
+		want    time.Time
+	}{
+		{"2024", Year, time.Date(2024, time.January, 1, 0, 0, 0, 0, time.UTC)},
+		{"2024-09", YearMonth, time.Date(2024, time.September, 1, 0, 0, 0, 0, time.UTC)},
+		{"2024-09-09", LocalDate, time.Date(2024, time.September, 9, 0, 0, 0, 0, time.UTC)},
+		{"2024-09-09T10:11:12.123456789", LocalDateTime, time.Date(2024, time.September, 9, 10, 11, 12, 123456789, time.UTC)},
+		{"10:11:12.000000001", LocalTime, time.Date(1970, time.January, 1, 10, 11, 12, 1, time.UTC)},
+		// 10:30+01:00 is 09:30Z.
+		{"2024-09-09T10:30:00.0000001+01:00", ZonedDateTime, time.Date(2024, time.September, 9, 9, 30, 0, 100, time.UTC)},
 	}
-	// LocalDate anchors to UTC midnight of the date.
-	tv, ok = ParseTemporalSubtype("2024-09-09", LocalDate)
-	if !ok || tv.Millis() != utcMillis(2024, time.September, 9, 0, 0, 0) {
-		t.Fatalf("LocalDate millis: ok=%v millis=%d", ok, tv.Millis())
-	}
-	// ZonedDateTime uses the true instant from its offset:
-	// 2024-09-09T10:30+01:00 == 09:30Z.
-	tv, ok = ParseTemporalSubtype("2024-09-09T10:30:00+01:00", ZonedDateTime)
-	if !ok || tv.Millis() != utcMillis(2024, time.September, 9, 9, 30, 0) {
-		t.Fatalf("ZDT millis: ok=%v millis=%d", ok, tv.Millis())
+	for _, c := range cases {
+		tv, ok := ParseTemporalSubtype(c.operand, c.typ)
+		if !ok {
+			t.Fatalf("ParseTemporalSubtype(%q, %v) ok=false", c.operand, c.typ)
+		}
+		if got := tv.At(); !got.Equal(c.want) || got.Location() != time.UTC {
+			t.Errorf("ParseTemporalSubtype(%q, %v).At() = %v, want %v", c.operand, c.typ, got, c.want)
+		}
 	}
 }
 
@@ -97,9 +99,9 @@ func TestTemporalParseSubtype_SecondsOptional(t *testing.T) {
 	if !ok {
 		t.Fatalf("ParseTemporalSubtype(%q, ZonedDateTime) ok=false, want true", "2024-09-09T10:30+01:00")
 	}
-	if noSecs.Millis() != withSecs.Millis() {
-		t.Fatalf("seconds-optional ZDT millis mismatch: got %d, want %d (from seconds-present form)",
-			noSecs.Millis(), withSecs.Millis())
+	if !noSecs.At().Equal(withSecs.At()) {
+		t.Fatalf("seconds-optional ZDT instant mismatch: got %v, want %v (from seconds-present form)",
+			noSecs.At(), withSecs.At())
 	}
 
 	// LocalDateTime, offset absent, seconds absent: same wall-clock as the
@@ -112,9 +114,9 @@ func TestTemporalParseSubtype_SecondsOptional(t *testing.T) {
 	if !ok {
 		t.Fatalf("ParseTemporalSubtype(%q, LocalDateTime) ok=false, want true", "2024-09-09T10:30")
 	}
-	if noSecsLDT.Millis() != withSecsLDT.Millis() {
-		t.Fatalf("seconds-optional LocalDateTime millis mismatch: got %d, want %d (from seconds-present form)",
-			noSecsLDT.Millis(), withSecsLDT.Millis())
+	if !noSecsLDT.At().Equal(withSecsLDT.At()) {
+		t.Fatalf("seconds-optional LocalDateTime wall-clock mismatch: got %v, want %v (from seconds-present form)",
+			noSecsLDT.At(), withSecsLDT.At())
 	}
 
 	// ZonedDateTime still REQUIRES an offset: a bare seconds-optional string

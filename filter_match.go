@@ -106,18 +106,3 @@ func isRecognizedMetaPath(path string) bool {
 	_, found := extractFilterMetaValue(path, EntityMeta{})
 	return found
 }
-
-// timeToMicro converts a time.Time to microseconds since Unix epoch.
-//
-// The t.IsZero() guard is intentional: a zero time.Time is year 1
-// (0001-01-01 UTC), which UnixMicro() reports as a very large negative
-// number (~-62,135,596,800,000,000), not 0. Without the guard, ordering on
-// creationDate/lastUpdateTime of a zero-time entity would silently classify
-// it as "much earlier than any valid timestamp" rather than "unset/sentinel
-// zero".
-func timeToMicro(t time.Time) int64 {
-	if t.IsZero() {
-		return 0
-	}
-	return t.UnixMicro()
-}

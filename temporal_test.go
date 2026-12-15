@@ -1,58 +1,65 @@
 package spi
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
-func TestParseTemporalMillis(t *testing.T) {
+func TestParseZonedInstant(t *testing.T) {
+	utc := func(sec, nsec int) time.Time {
+		return time.Date(2021, time.January, 1, 0, 0, sec, nsec, time.UTC)
+	}
 	cases := []struct {
-		in string
-		ms int64
-		ok bool
+		in   string
+		want time.Time
+		ok   bool
 	}{
-		{"2021-01-01T00:00:00Z", 1609459200000, true},
-		{"2021-01-01T00:00:00.000Z", 1609459200000, true},  // same instant as above
-		{"2021-06-01T14:00:00+02:00", 1622548800000, true}, // = 12:00Z
-		{"2021-06-01T13:00:00Z", 1622552400000, true},      // 1h after the +02:00 one
-		{"2021-01-01T00:00:00.5Z", 1609459200500, true},    // sub-second kept to ms
-		{"2021-01-01T00:00:00", 0, false},                  // offset-less rejected
-		{"2021-01-01", 0, false},                           // date-only rejected
-		{"not-a-date", 0, false},
+		{"2021-01-01T00:00:00Z", utc(0, 0), true},
+		{"2021-01-01T00:00:00.000Z", utc(0, 0), true},         // same instant as above
+		{"2021-01-01T01:00:00+01:00", utc(0, 0), true},        // = 00:00Z
+		{"2021-01-01T00:00:00.5Z", utc(0, 500_000_000), true}, // sub-second kept
+		{"2021-01-01T00:00:00.0009Z", utc(0, 900_000), true},  // sub-millisecond kept
+		{"2021-01-01T00:00:00.000000001Z", utc(0, 1), true},   // to the nanosecond
+		{"2021-01-01T00:00:00", time.Time{}, false},           // offset-less rejected
+		{"2021-01-01", time.Time{}, false},                    // date-only rejected
+		{"not-a-date", time.Time{}, false},
 	}
 	for _, c := range cases {
-		ms, ok := ParseTemporalMillis(c.in)
-		if ok != c.ok || (ok && ms != c.ms) {
-			t.Errorf("ParseTemporalMillis(%q) = (%d,%v), want (%d,%v)", c.in, ms, ok, c.ms, c.ok)
+		got, ok := ParseZonedInstant(c.in)
+		if ok != c.ok || !got.Equal(c.want) || (ok && got.Location() != time.UTC) {
+			t.Errorf("ParseZonedInstant(%q) = (%v,%v), want (%v,%v) in UTC", c.in, got, ok, c.want, c.ok)
 		}
 	}
 }
 
 func TestCompareTemporal(t *testing.T) {
-	// op, stored, storedOK, cmp, cmpOK -> want. Range ops (BETWEEN) do not route
-	// through CompareTemporal — eval_leaf.go's precise-range path handles them.
-	type c struct {
-		op        FilterOp
-		stored    int64
-		sok       bool
-		cmp       int64
-		cok, want bool
-	}
-	cases := []c{
-		{FilterEq, 1000, true, 1000, true, true},
-		{FilterEq, 1000, true, 1001, true, false},
-		{FilterNe, 1000, true, 1000, true, false},
-		{FilterNe, 1000, true, 1001, true, true},
-		{FilterGt, 1000, true, 999, true, true},
-		{FilterGte, 1000, true, 1000, true, true},
-		{FilterLt, 1000, true, 1000, true, false},
-		{FilterLte, 1000, true, 1000, true, true},
-		// stored not convertible -> exclude for positive, vacuous-true for NE
-		{FilterEq, 0, false, 1000, true, false},
-		{FilterGt, 0, false, 1000, true, false},
-		{FilterNe, 0, false, 1000, true, true},
+	// op, stored, cmp -> want. Range ops (BETWEEN) do not route through
+	// CompareTemporal — eval_leaf.go's range path handles them.
+	base := time.Date(2024, time.January, 1, 0, 0, 0, 0, time.UTC)
+	later := base.Add(time.Nanosecond)
+	cases := []struct {
+		op          FilterOp
+		stored, cmp time.Time
+		want        bool
+	}{
+		{FilterEq, base, base, true},
+		{FilterEq, base, later, false},
+		{FilterNe, base, base, false},
+		{FilterNe, base, later, true},
+		{FilterGt, later, base, true},
+		{FilterGt, base, base, false},
+		{FilterGte, base, base, true},
+		{FilterGte, base, later, false},
+		{FilterLt, base, later, true},
+		{FilterLt, base, base, false},
+		{FilterLte, base, base, true},
+		{FilterLte, later, base, false},
+		// One instant in two zones is one value.
+		{FilterEq, base, base.In(time.FixedZone("+01:00", 3600)), true},
 	}
 	for i, tc := range cases {
-		got := CompareTemporal(tc.op, tc.stored, tc.sok, tc.cmp, tc.cok)
-		if got != tc.want {
-			t.Errorf("case %d: CompareTemporal(%v,...) = %v want %v", i, tc.op, got, tc.want)
+		if got := CompareTemporal(tc.op, tc.stored, tc.cmp); got != tc.want {
+			t.Errorf("case %d: CompareTemporal(%v, %v, %v) = %v want %v", i, tc.op, tc.stored, tc.cmp, got, tc.want)
 		}
 	}
 }

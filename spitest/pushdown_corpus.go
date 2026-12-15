@@ -517,6 +517,33 @@ var namedPushdownCases = []pushdownCase{
 		},
 	},
 	{
+		// Dates and times compare at full precision. The stored instants are
+		// 100ns apart, and 01:00:00.0000002+01:00 is 00:00:00.0000002Z: a
+		// comparison cut to the millisecond or the microsecond finds them
+		// all equal.
+		name: "SubMillisecondDates",
+		stored: []string{`"2024-01-01T00:00:00Z"`, `"2024-01-01T00:00:00.0000001Z"`, `"2024-01-01T00:00:00.0000002Z"`,
+			`"2024-01-01T01:00:00.0000002+01:00"`, `"2024-01-01T00:00:00.0000003Z"`},
+		checks: []pushdownCheck{
+			{compareLeaf(spi.FilterEq, "SubMillisecondDates", "2024-01-01T00:00:00Z", spi.ZonedDateTime), []string{`"2024-01-01T00:00:00Z"`}},
+			{compareLeaf(spi.FilterEq, "SubMillisecondDates", "2024-01-01T00:00:00.0000002Z", spi.ZonedDateTime),
+				[]string{`"2024-01-01T00:00:00.0000002Z"`, `"2024-01-01T01:00:00.0000002+01:00"`}},
+			{compareLeaf(spi.FilterNe, "SubMillisecondDates", "2024-01-01T00:00:00.0000002Z", spi.ZonedDateTime),
+				[]string{`"2024-01-01T00:00:00Z"`, `"2024-01-01T00:00:00.0000001Z"`, `"2024-01-01T00:00:00.0000003Z"`}},
+			{compareLeaf(spi.FilterGt, "SubMillisecondDates", "2024-01-01T00:00:00.0000001Z", spi.ZonedDateTime),
+				[]string{`"2024-01-01T00:00:00.0000002Z"`, `"2024-01-01T01:00:00.0000002+01:00"`, `"2024-01-01T00:00:00.0000003Z"`}},
+			{compareLeaf(spi.FilterGte, "SubMillisecondDates", "2024-01-01T00:00:00.0000003Z", spi.ZonedDateTime), []string{`"2024-01-01T00:00:00.0000003Z"`}},
+			{compareLeaf(spi.FilterLt, "SubMillisecondDates", "2024-01-01T00:00:00.0000002Z", spi.ZonedDateTime),
+				[]string{`"2024-01-01T00:00:00Z"`, `"2024-01-01T00:00:00.0000001Z"`}},
+			{compareLeaf(spi.FilterLte, "SubMillisecondDates", "2024-01-01T00:00:00.0000001Z", spi.ZonedDateTime),
+				[]string{`"2024-01-01T00:00:00Z"`, `"2024-01-01T00:00:00.0000001Z"`}},
+			{rangeLeaf(spi.FilterBetween, "SubMillisecondDates", "2024-01-01T00:00:00.0000001Z", "2024-01-01T00:00:00.0000003Z", spi.ZonedDateTime),
+				[]string{`"2024-01-01T00:00:00.0000002Z"`, `"2024-01-01T01:00:00.0000002+01:00"`}},
+			{rangeLeaf(spi.FilterBetweenInclusive, "SubMillisecondDates", "2024-01-01T00:00:00.0000002Z", "2024-01-01T00:00:00.0000003Z", spi.ZonedDateTime),
+				[]string{`"2024-01-01T00:00:00.0000002Z"`, `"2024-01-01T01:00:00.0000002+01:00"`, `"2024-01-01T00:00:00.0000003Z"`}},
+		},
+	},
+	{
 		// A string operator tests the stored text the field types as String,
 		// never a stored date.
 		name:   "StringOpOnDateAndTextField",
@@ -1031,8 +1058,11 @@ func metaLeaves(anchor spi.EntityMeta) []spi.Filter {
 	for _, field := range slices.Sorted(maps.Keys(instants)) {
 		at := instants[field]
 		instant := func(d time.Duration) string { return at.Add(d).UTC().Format(time.RFC3339Nano) }
+		// The stamp itself, and values just before and after it down to the
+		// nanosecond: dates compare at full precision.
 		operands := []string{
-			instant(-time.Millisecond), instant(0), instant(time.Millisecond),
+			instant(-time.Millisecond), instant(-time.Microsecond), instant(-time.Nanosecond), instant(0),
+			instant(time.Nanosecond), instant(time.Microsecond), instant(time.Millisecond),
 			at.UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano),
 			"2023-01-01T00:00:00Z", "2024-01-01T00:00:00+02:00", "2099-01-01T00:00:00Z",
 		}

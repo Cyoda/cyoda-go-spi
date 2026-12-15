@@ -54,7 +54,7 @@ func lessByOrderKey(a, b *Entity, s OrderSpec) (decided, less bool) {
 	if s.Source == SourceMeta && s.Path == "id" {
 		// Entity-ID ordering is the engine's canonical byte-wise order, not
 		// a Kind-selected comparison: Kind is ignored for this path.
-		c = bytes.Compare([]byte(av.String()), []byte(bv.String()))
+		c = bytes.Compare([]byte(av.r.String()), []byte(bv.r.String()))
 	} else {
 		c = compareOrderValues(av, bv, s.Kind)
 	}
@@ -67,20 +67,26 @@ func lessByOrderKey(a, b *Entity, s OrderSpec) (decided, less bool) {
 	return true, c < 0
 }
 
+// orderValue is one present sort key: a JSON value, or the date of a
+// temporal meta field at full precision.
+type orderValue struct {
+	r  gjson.Result
+	at time.Time
+}
+
 // compareOrderValues returns -1/0/1 for two present values under the
 // ordering class.
-func compareOrderValues(av, bv gjson.Result, kind OrderKind) int {
+func compareOrderValues(av, bv orderValue, kind OrderKind) int {
 	switch kind {
 	case OrderNumeric:
-		return cmpOrderFloat(av.Float(), bv.Float())
+		return cmpOrderFloat(av.r.Float(), bv.r.Float())
 	case OrderBool:
-		return cmpOrderBool(av.Bool(), bv.Bool())
+		return cmpOrderBool(av.r.Bool(), bv.r.Bool())
 	case OrderTemporal:
-		// unix-millis carried in Num (see orderTimeResult); floor to ms via
-		// integer division matches the SQL backends' floor-to-ms ORDER BY.
-		return cmpOrderFloat(av.Num, bv.Num)
+		// The dates as stamped, at full precision: nothing is cut.
+		return av.at.Compare(bv.at)
 	default: // OrderText
-		return bytes.Compare([]byte(av.String()), []byte(bv.String()))
+		return bytes.Compare([]byte(av.r.String()), []byte(bv.r.String()))
 	}
 }
 
@@ -91,7 +97,7 @@ func compareOrderValues(av, bv gjson.Result, kind OrderKind) int {
 // key never carries a subscript (see the plugin validators that reject one on
 // an OrderSpec), so this is always a 0-or-1-value resolution: absent, or the
 // single value the path names.
-func orderLeafValue(e *Entity, s OrderSpec) (gjson.Result, bool) {
+func orderLeafValue(e *Entity, s OrderSpec) (orderValue, bool) {
 	if s.Source == SourceMeta {
 		return orderMetaLeaf(e, s.Path)
 	}
@@ -105,55 +111,52 @@ func orderLeafValue(e *Entity, s OrderSpec) (gjson.Result, bool) {
 		// sorted by the entity's own document instead of being treated as
 		// missing. See the identical guard in prepareNode
 		// (prepared_filter.go) for the leaf-match side of the same defect.
-		return gjson.Result{}, false
+		return orderValue{}, false
 	}
 	hops, err := ParseFilterPath(s.Path)
 	if err != nil {
-		return gjson.Result{}, false
+		return orderValue{}, false
 	}
 	results := ResolvePath(e.Data, hops)
 	if len(results) != 1 {
-		return gjson.Result{}, false
+		return orderValue{}, false
 	}
 	r := results[0]
 	if !r.Exists() || r.Type == gjson.Null {
-		return gjson.Result{}, false
+		return orderValue{}, false
 	}
-	return r, true
+	return orderValue{r: r}, true
 }
 
-func orderMetaLeaf(e *Entity, path string) (gjson.Result, bool) {
+func orderMetaLeaf(e *Entity, path string) (orderValue, bool) {
+	text := func(s string) (orderValue, bool) {
+		return orderValue{r: gjson.Result{Type: gjson.String, Str: s}}, s != ""
+	}
 	switch path {
 	case "state":
-		return gjson.Result{Type: gjson.String, Str: e.Meta.State}, e.Meta.State != ""
+		return text(e.Meta.State)
 	case "transitionForLatestSave":
-		return gjson.Result{Type: gjson.String, Str: e.Meta.TransitionForLatestSave}, e.Meta.TransitionForLatestSave != ""
+		return text(e.Meta.TransitionForLatestSave)
 	case "transactionId":
-		return gjson.Result{Type: gjson.String, Str: e.Meta.TransactionID}, e.Meta.TransactionID != ""
+		return text(e.Meta.TransactionID)
 	case "id":
-		return gjson.Result{Type: gjson.String, Str: e.Meta.ID}, e.Meta.ID != ""
+		return text(e.Meta.ID)
 	case "creationDate":
-		return orderTimeResult(e.Meta.CreationDate)
+		return orderTime(e.Meta.CreationDate)
 	case "lastUpdateTime":
-		return orderTimeResult(e.Meta.LastModifiedDate)
+		return orderTime(e.Meta.LastModifiedDate)
 	}
-	return gjson.Result{}, false
+	return orderValue{}, false
 }
 
-// orderTimeResult carries a time.Time's canonical Temporal sort key:
-// epoch-milliseconds, floored from timeToMicro's microsecond resolution so
-// this comparator agrees with the SQL backends' floor-to-ms ORDER BY (the
-// coarsest resolution common to every parity backend, incl. commercial
-// Cassandra/HLC). Reuses timeToMicro (filter_match.go) rather than a second
-// time->int conversion. Integer division truncates toward zero, matching
-// sqlite's "/1000" and postgres's floor() for every post-1970 instant (the
-// only case that occurs for engine meta dates).
-func orderTimeResult(t time.Time) (gjson.Result, bool) {
+// orderTime is the sort key of a temporal meta field: the date as the store
+// stamped it, at full precision. An unset (zero) date is absent, so it sorts
+// last rather than as the earliest instant.
+func orderTime(t time.Time) (orderValue, bool) {
 	if t.IsZero() {
-		return gjson.Result{}, false
+		return orderValue{}, false
 	}
-	ms := float64(timeToMicro(t) / 1000)
-	return gjson.Result{Type: gjson.Number, Num: ms}, true
+	return orderValue{at: t}, true
 }
 
 func cmpOrderFloat(a, b float64) int {

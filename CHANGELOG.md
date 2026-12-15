@@ -41,6 +41,17 @@ MAINTAINING.md.
   storage-key spellings (`entity_id`, `version`, `created_at`, `updated_at`,
   `model_name`, `model_version`, `change_type`, `transaction_id`) are no
   longer recognised. Migration: build meta filters from the six names.
+- **A grouped aggregate that is not computed exactly is not finite.** For an
+  aggregate it cannot compute exactly, a `GroupedAggregator` returns a value
+  that is not a finite number (NaN or ±Inf) in
+  `GroupedAggregateBucket.Aggregations`, or declines the request with
+  `ErrAggregationNotPushdownable`. The caller answers a request whose result
+  holds a value that is not finite through its own tally over
+  `EntityStore.Iterate`. Breaking because an implementor that returns a
+  finite value standing in for the true one, for example a sum whose running
+  total left float64 on the way, now answers wrongly. Migration: return a
+  value that is not finite, or decline, wherever the aggregate cannot be
+  computed exactly.
 - **`Search` returns every row the filter kernel matches, at the limits of the
   types too.** The new conformance group `Searcher/Boundary` compares `Search`
   with the kernel for operands and stored numbers beyond binary64, numbers
@@ -77,9 +88,9 @@ MAINTAINING.md.
   float64.
 - **`JSONNumberFloat64`**: the float64 a stored JSON number literal stands
   for, correctly rounded, infinite beyond float64 and zero when nearer to 0
-  than to the smallest subnormal, read in full however long the literal and its exponent are. The
-  engine's grouped-statistics tally reads stored numbers with it, and a
-  plugin's native aggregate must agree with it.
+  than to the smallest subnormal, read in full however long the literal and
+  its exponent are. The engine's grouped-statistics tally reads stored
+  numbers with it, and a plugin's native aggregate must agree with it.
 - **`spitest.PushdownSoundness` and `spitest.FuzzPushdown`** compare a
   plugin's pushed predicate, its `Search` and the kernel over a fixed corpus
   and the filters built from it. `spitest.PushdownStoredNumbers` returns the

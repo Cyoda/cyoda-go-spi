@@ -86,6 +86,15 @@ MAINTAINING.md.
   of two above the largest sample, so neither a sum on the way to an average
   nor a square in the standard deviation decides the answer by leaving
   float64.
+- **`GroupKeyValue`**: the group-key rule for a grouped request, the value
+  of one group-by dimension for an entity: its state, or the value at a data
+  path, text as its text, a number or a boolean as its JSON text, any other
+  value as nil. The engine's tally and a plugin that groups in process key
+  their buckets with it.
+- **`AggregateSample`**: the sample rule for a grouped request, the JSON
+  number at a data path read with `JSONNumberFloat64`, and no sample for any
+  other value or a number beyond float64. The engine's tally and a plugin
+  that aggregates in process read their samples with it.
 - **`JSONNumberFloat64`**: the float64 a stored JSON number literal stands
   for, correctly rounded, infinite beyond float64 and zero when nearer to 0
   than to the smallest subnormal, read in full however long the literal and

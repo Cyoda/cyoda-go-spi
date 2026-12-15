@@ -50,7 +50,7 @@ const (
 	OrderText     OrderKind = iota // byte order: BINARY / COLLATE "C" / bytes.Compare
 	OrderNumeric                   // IEEE-754 double
 	OrderBool                      // false < true
-	OrderTemporal                  // chronological instant (engine meta dates only)
+	OrderTemporal                  // chronological, at full precision (data paths: see OrderSpec.Type)
 )
 
 // OrderSpec is one sort key. Path is a scalar leaf: a dotted data path
@@ -63,9 +63,20 @@ const (
 // identical across backends — and Kind is ignored for that path. Absent/null
 // values sort last. When OrderBy is empty the default order is the engine's
 // canonical entity-ID order (engine-specific, documented per backend).
+//
+// Under OrderTemporal on a data path, Type is the one date or time type the
+// field declares, and the caller has to set it: a stored string is read as
+// that type ([ParseTemporalSubtype]) and orders by its [TemporalValue.At]. A
+// present value that is not of that type sorts after every value that is, and
+// before absent ones, in both directions; such values order by their text.
+// With no date or time type in Type, that is every value. A field that
+// declares several string-kind types has no single chronological order: it
+// sorts with Kind OrderText. Type is not read for any other Kind, nor for a
+// meta path.
 type OrderSpec struct {
 	Path   string
 	Source FieldSource
 	Desc   bool
 	Kind   OrderKind
+	Type   DataType
 }

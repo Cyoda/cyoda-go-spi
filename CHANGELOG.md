@@ -16,48 +16,58 @@ MAINTAINING.md.
 
 - **`ExpandLeaf` takes the operand with its JSON kind; operands that fit no
   declared type are refused with `ErrOperandTypeMismatch`; `FilterCoercion`
-  removed** (notified: cyoda/cyoda-go-cassandra#126). An operand has a type
-  on its field only by its own JSON kind: a JSON number has the field's
-  numeric types, a boolean `BOOLEAN`, and a string its own date or time type,
-  else `STRING`, else `UUID` (`StringTypeOf`). A leaf whose operand has no
-  such type, or whose operator does not apply to it (an ordering on a boolean
-  or a UUID, a text operator on a field that does not declare `STRING`, a
-  range whose bounds have two types), is refused: `Prepare` and
-  `PlanPushdown` return an error wrapping both `ErrUnevaluableLeaf` and
-  `ErrOperandTypeMismatch`, with an `*OperandTypeMismatchError` naming the
-  path, the operator, the operand's kind and the declared types. No value is
-  converted from one JSON type to another: a quoted number, a quoted boolean,
-  a number on a text field and a coarse or offset date are refused, and a
-  positive operator compares only stored values of the operand's type (a
-  present value of another type is false for it and true for a negative
-  operator). `ExpandLeaf` takes `operand any` and `values []any`;
-  `Filter.Coercion`, `FilterCoercion`, `CoerceNone`, `CoerceTemporal`,
-  `ExpandTemporalOperand` and `ParseStringOrNull` are removed;
-  `TemporalSubCondition.Op` is always the leaf's operator; `OtherCondition`
-  holds only `STRING`, `BOOLEAN` and `UUID`; `ParseTemporalSubtype` no longer
-  reads a date-time with an offset as a `LOCAL_DATE_TIME`. The new conformance subtest
+  removed** (notified: cyoda/cyoda-go-cassandra#126). An operand has a type on
+  its field only by its own JSON kind: a JSON number has the field's numeric
+  types, a boolean `BOOLEAN`, and a string its own date or time type, else
+  `STRING`, else `UUID` (`StringTypeOf`). A leaf whose operand has no such
+  type, or whose operator does not apply to it (an ordering on a boolean or a
+  UUID, a text operator on a field that does not declare `STRING`, a range
+  whose bounds have two types), is refused: `Prepare` and `PlanPushdown` return
+  an error wrapping both `ErrUnevaluableLeaf` and `ErrOperandTypeMismatch`,
+  with an `*OperandTypeMismatchError` naming the path, the operator, the
+  operand's kind and the declared types. No value is converted from one JSON
+  type to another: a quoted number, a quoted boolean, a number on a text field
+  and a coarse or offset date are refused, and a positive operator compares
+  only stored values of the operand's type (a present value of another type is
+  false for it and true for a negative operator). `ExpandLeaf` takes `operand
+  any` and `values []any`; `Filter.Coercion`, `FilterCoercion`, `CoerceNone`,
+  `CoerceTemporal`, `ExpandTemporalOperand` and `ParseStringOrNull` are
+  removed; `TemporalSubCondition.Op` is always the leaf's operator;
+  `OtherCondition` holds only `STRING`, `BOOLEAN` and `UUID`;
+  `ParseTemporalSubtype` no longer reads a date-time with an offset as a
+  `LOCAL_DATE_TIME`. The new conformance subtest
   `Searcher/PrepareRefusesMismatchedOperands` requires `Search` to refuse such
   a filter with `ErrOperandTypeMismatch`. Migration: render `LeafView` (never
   `Filter.Value`), let `Prepare`'s error through `Search` with `%w`, and send
   each operand as the JSON kind of the field's type.
 - **Temporal values compare at full precision; `Millis`, `ParseTemporalMillis`
   removed; `TemporalSubCondition.At`, `TemporalRange.Lo/Hi` are `time.Time`**
-  (notified: cyoda/cyoda-go-cassandra#126). A date or time is compared
-  exactly as written or stamped, to the nanosecond, never cut to
-  milliseconds: an operand and a stored value that differ below a millisecond
-  are different, in a filter and in a sort on `creationDate` or
-  `lastUpdateTime` (`LessByOrder`, where the entity id breaks only a true
-  tie). `TemporalValue.At` replaces `TemporalValue.Millis`; it reads a
-  zone-less type on the UTC wall clock and a `ZONED_DATE_TIME` as its
-  instant, in UTC. `ParseZonedInstant` replaces `ParseTemporalMillis`.
-  `TemporalSubCondition.Millis` becomes `At`, and `TemporalRange.LoMillis` and
-  `HiMillis` become `Lo` and `Hi`. `CompareTemporal` takes two `time.Time`
-  values and no longer takes the `storedOK` and `cmpOK` flags, which had no
-  caller that set them false. The `Searcher/Boundary` case
-  `SubMillisecondDates` compares `Search` with the kernel over date-times
-  100ns apart. Migration: render the `time.Time` bounds at the precision the
-  store holds the value with; where the store or the expression cannot hold
-  it, classify the leaf `LeafSuperset` and let the kernel re-check.
+  (notified: cyoda/cyoda-go-cassandra#126). A date or time is compared exactly
+  as written or stamped, to the nanosecond, never cut to milliseconds: an
+  operand and a stored value that differ below a millisecond are different, in
+  a filter and in a sort on `creationDate` or `lastUpdateTime` (`LessByOrder`,
+  where the entity id breaks only a true tie). `TemporalValue.At` replaces
+  `TemporalValue.Millis`; it reads a zone-less type on the UTC wall clock and a
+  `ZONED_DATE_TIME` as its instant, in UTC. `TemporalSubCondition.Millis`
+  becomes `At`, and `TemporalRange.LoMillis` and `HiMillis` become `Lo` and
+  `Hi`. `CompareTemporal` takes two `time.Time` values and no longer takes the
+  `storedOK` and `cmpOK` flags, which had no caller that set them false. The
+  `Searcher/Boundary` case `SubMillisecondDates` compares `Search` with the
+  kernel over date-times 100ns apart. Migration: render the `time.Time` bounds
+  at the precision the store holds the value with; where the store or the
+  expression cannot hold it, classify the leaf `LeafSuperset` and let the
+  kernel re-check.
+- **A data field of one date or time type sorts chronologically;
+  `OrderSpec.Type` added** (notified: cyoda/cyoda-go-cassandra#126). An
+  `OrderSpec` on a data path with Kind `OrderTemporal` carries the field's
+  date or time type in `Type`, and `LessByOrder` orders the stored values of
+  that type at full precision, a `ZONED_DATE_TIME` by instant. A present value
+  of another type sorts after them, by its text, and before absent values, in
+  both directions. A field that declares several string-kind types sorts by
+  its stored text, with Kind `OrderText`. Migration: set `Type` wherever a
+  data path has Kind `OrderTemporal`; a backend whose `ORDER BY` cannot render
+  this order exactly sorts the whole matched set with `LessByOrder` before it
+  pages.
 - **`NumericFloat` is removed.** It had no caller (notified:
   cyoda/cyoda-go-cassandra#126). Migration: use `JSONNumberFloat64` or a
   type switch.
@@ -106,10 +116,11 @@ MAINTAINING.md.
   operands on a field of both, string operators on a field of dates and text,
   an empty suffix, other spellings of a UUID, date-times that differ below a
   millisecond, a `[0]` position on a value that is no array, and text
-  operands that hold U+0000 on a data field and on `state`. Breaking because the cases fail
-  on an implementor whose pushed predicate loses such a row (notified:
-  cyoda/cyoda-go-cassandra#126). Migration: push only a predicate that selects
-  every row the kernel matches (`PlanPushdown`), and re-check the rest.
+  operands that hold U+0000 on a data field and on `state`. Breaking because
+  the cases fail on an implementor whose pushed predicate loses such a row
+  (notified: cyoda/cyoda-go-cassandra#126). Migration: push only a predicate
+  that selects every row the kernel matches (`PlanPushdown`), and re-check the
+  rest.
 
 ### Added
 

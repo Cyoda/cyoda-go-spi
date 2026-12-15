@@ -50,6 +50,11 @@ func lessByOrderKey(a, b *Entity, s OrderSpec) (decided, less bool) {
 		}
 		return true, aok // present (aok) sorts first, irrespective of Desc
 	}
+	if av.dated != bv.dated {
+		// A value that is not of the field's date or time type sorts after
+		// those that are, irrespective of Desc.
+		return true, av.dated
+	}
 	var c int
 	if s.Source == SourceMeta && s.Path == "id" {
 		// Entity-ID ordering is the engine's canonical byte-wise order, not
@@ -67,25 +72,27 @@ func lessByOrderKey(a, b *Entity, s OrderSpec) (decided, less bool) {
 	return true, c < 0
 }
 
-// orderValue is one present sort key: a JSON value, or the date of a
-// temporal meta field at full precision.
+// orderValue is one present sort key: a date or time at full precision when
+// dated, else the JSON value r.
 type orderValue struct {
-	r  gjson.Result
-	at time.Time
+	r     gjson.Result
+	at    time.Time
+	dated bool
 }
 
-// compareOrderValues returns -1/0/1 for two present values under the
-// ordering class.
+// compareOrderValues returns -1/0/1 for two present values, both dated or
+// neither. Dates compare chronologically, with nothing cut; other values
+// compare under the ordering class.
 func compareOrderValues(av, bv orderValue, kind OrderKind) int {
+	if av.dated {
+		return av.at.Compare(bv.at)
+	}
 	switch kind {
 	case OrderNumeric:
 		return cmpOrderFloat(av.r.Float(), bv.r.Float())
 	case OrderBool:
 		return cmpOrderBool(av.r.Bool(), bv.r.Bool())
-	case OrderTemporal:
-		// The dates as stamped, at full precision: nothing is cut.
-		return av.at.Compare(bv.at)
-	default: // OrderText
+	default: // OrderText, and under OrderTemporal a value that is no date
 		return bytes.Compare([]byte(av.r.String()), []byte(bv.r.String()))
 	}
 }
@@ -96,7 +103,8 @@ func compareOrderValues(av, bv orderValue, kind OrderKind) int {
 // all-digit segment against an ARRAY receiver as a positional index. A sort
 // key never carries a subscript (see the plugin validators that reject one on
 // an OrderSpec), so this is always a 0-or-1-value resolution: absent, or the
-// single value the path names.
+// single value the path names. Under OrderTemporal a stored string of the
+// field's date or time type (s.Type) is read as that type.
 func orderLeafValue(e *Entity, s OrderSpec) (orderValue, bool) {
 	if s.Source == SourceMeta {
 		return orderMetaLeaf(e, s.Path)
@@ -124,6 +132,11 @@ func orderLeafValue(e *Entity, s OrderSpec) (orderValue, bool) {
 	r := results[0]
 	if !r.Exists() || r.Type == gjson.Null {
 		return orderValue{}, false
+	}
+	if s.Kind == OrderTemporal && r.Type == gjson.String {
+		if tv, ok := ParseTemporalSubtype(r.Str, s.Type); ok {
+			return orderValue{at: tv.At(), dated: true}, true
+		}
 	}
 	return orderValue{r: r}, true
 }
@@ -156,7 +169,7 @@ func orderTime(t time.Time) (orderValue, bool) {
 	if t.IsZero() {
 		return orderValue{}, false
 	}
-	return orderValue{at: t}, true
+	return orderValue{at: t, dated: true}, true
 }
 
 func cmpOrderFloat(a, b float64) int {

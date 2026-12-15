@@ -51,23 +51,16 @@ func TestClassifyType(t *testing.T) {
 }
 
 // TestClassifyTypesFold_TemporalFoldedToText exercises the shared unification
-// core through a caller-supplied fold, the shape the engine's ORDER-BY
-// classification uses: it folds temporal subtypes onto OrderText, decoupling
-// the SORT path from the FILTER path (which keeps OrderTemporal — do not
-// change ClassifyType). A data-temporal field is stored as its bare ISO-8601
-// string, and ISO-8601 lexical order IS chronological order and is
-// byte-identical across every backend: memory bytes.Compare (OrderText),
-// postgres COLLATE "C", sqlite COLLATE BINARY. Sorting it as OrderTemporal
-// would instead demand an epoch-ms normalization the bare stored subtype
-// cannot supply (offset-less "2024-09-09"/"2024"), which each backend degrades
-// differently — memory ties on Num=0, postgres yields NULL, sqlite coerces
-// leading digits — producing three divergent orderings (and, with no residual,
-// a wrong pushed LIMIT/OFFSET page).
+// core through a caller-supplied fold that maps temporal types onto OrderText.
+// A sort uses it for a field that declares several string-kind types, such as
+// [String, LocalDate]: the field has no single chronological order, so it
+// unifies to OrderText and sorts by its stored text, rather than erroring on
+// mixed class. A numeric type beside a temporal or text one still errors.
 //
-// Because temporal folds to OrderText, a polymorphic [String, LocalDate] field
-// unifies to OrderText and sorts lexically rather than erroring on mixed
-// class, while a genuinely inconsistent mix (numeric vs temporal/text) still
-// errors.
+// The order of stored date text is not chronological: "...00.5Z" sorts before
+// "...00Z", and offsets misorder. A field of one date or time type therefore
+// sorts with OrderTemporal, unfolded (TestOrderTemporal_DataField). The rows
+// with one type only pin what the fold does to each class.
 func TestClassifyTypesFold_TemporalFoldedToText(t *testing.T) {
 	fold := func(k spi.OrderKind) spi.OrderKind {
 		if k == spi.OrderTemporal {
@@ -81,14 +74,14 @@ func TestClassifyTypesFold_TemporalFoldedToText(t *testing.T) {
 		want  spi.OrderKind
 		isErr bool
 	}{
-		{"localdate sorts as text", []spi.DataType{spi.LocalDate}, spi.OrderText, false},
-		{"localdatetime sorts as text", []spi.DataType{spi.LocalDateTime}, spi.OrderText, false},
-		{"year sorts as text", []spi.DataType{spi.Year}, spi.OrderText, false},
-		{"zoneddatetime sorts as text", []spi.DataType{spi.ZonedDateTime}, spi.OrderText, false},
+		{"localdate folds to text", []spi.DataType{spi.LocalDate}, spi.OrderText, false},
+		{"localdatetime folds to text", []spi.DataType{spi.LocalDateTime}, spi.OrderText, false},
+		{"year folds to text", []spi.DataType{spi.Year}, spi.OrderText, false},
+		{"zoneddatetime folds to text", []spi.DataType{spi.ZonedDateTime}, spi.OrderText, false},
 		{"string stays text", []spi.DataType{spi.String}, spi.OrderText, false},
 		{"integer stays numeric", []spi.DataType{spi.Integer}, spi.OrderNumeric, false},
 		{"bool stays bool", []spi.DataType{spi.Boolean}, spi.OrderBool, false},
-		{"nullable localdate sorts as text", []spi.DataType{spi.LocalDate, spi.Null}, spi.OrderText, false},
+		{"nullable localdate folds to text", []spi.DataType{spi.LocalDate, spi.Null}, spi.OrderText, false},
 		{"mixed string+localdate unifies to text", []spi.DataType{spi.String, spi.LocalDate}, spi.OrderText, false},
 		{"mixed localdate+string unifies to text", []spi.DataType{spi.LocalDate, spi.String}, spi.OrderText, false},
 		{"mixed numeric+temporal still errors", []spi.DataType{spi.Integer, spi.LocalDate}, 0, true},
@@ -118,7 +111,7 @@ func TestClassifyTypesFold_TemporalFoldedToText(t *testing.T) {
 
 // TestClassifyTypesFold_NilFoldIsClassifyType pins the documented equivalence
 // ClassifyTypesFold(t, nil) == ClassifyType(t): a caller passing no fold must
-// get the unfolded FILTER-path classification, temporal included.
+// get the unfolded classification, temporal included.
 func TestClassifyTypesFold_NilFoldIsClassifyType(t *testing.T) {
 	in := []spi.DataType{spi.LocalDate, spi.Null}
 	got, err := spi.ClassifyTypesFold(in, nil)

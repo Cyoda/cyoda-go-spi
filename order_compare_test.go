@@ -118,27 +118,121 @@ func TestLessByOrder_NumericAscDesc(t *testing.T) {
 }
 
 // TestOrderTemporal_SubMillisecondOrders: a meta date orders at full
-// precision. Two dates 1µs apart order by time; the entity id breaks a tie
+// precision. Two dates 1ns apart order by time; the entity id breaks a tie
 // only when the dates are equal. The later date belongs to the entity whose id
-// sorts first, so an order that cut the dates would put it first.
+// sorts first, so an order that cut the dates would put it first. An unset
+// date is absent and sorts last in both directions. The date decides whatever
+// the Kind, because a meta path fixes its own comparison.
 func TestOrderTemporal_SubMillisecondOrders(t *testing.T) {
 	base := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
-	earlier := &spi.Entity{Meta: spi.EntityMeta{ID: "bbb", CreationDate: base.Add(100 * time.Microsecond)}}
-	later := &spi.Entity{Meta: spi.EntityMeta{ID: "aaa", CreationDate: base.Add(101 * time.Microsecond)}}
-	specs := []spi.OrderSpec{{Path: "creationDate", Source: spi.SourceMeta, Kind: spi.OrderTemporal}}
-	if !spi.LessByOrder(earlier, later, specs) {
-		t.Fatal("the earlier date must sort first ascending, whatever the entity ids")
+	for _, field := range []string{"creationDate", "lastUpdateTime"} {
+		t.Run(field, func(t *testing.T) {
+			at := func(id string, d time.Time) *spi.Entity {
+				// The other date orders the opposite way, so reading the
+				// wrong one fails.
+				other := base.Add(-d.Sub(base))
+				if field == "creationDate" {
+					return &spi.Entity{Meta: spi.EntityMeta{ID: id, CreationDate: d, LastModifiedDate: other}}
+				}
+				return &spi.Entity{Meta: spi.EntityMeta{ID: id, CreationDate: other, LastModifiedDate: d}}
+			}
+			earlier, tied := at("ccc", base.Add(100)), at("ddd", base.Add(100))
+			later, unset := at("bbb", base.Add(101)), at("aaa", time.Time{})
+			for _, kind := range []spi.OrderKind{spi.OrderTemporal, spi.OrderText} {
+				spec := spi.OrderSpec{Path: field, Source: spi.SourceMeta, Kind: kind}
+				assertOrder(t, spec, earlier, tied, later, unset)
+				spec.Desc = true
+				assertOrder(t, spec, later, earlier, tied, unset)
+			}
+		})
 	}
-	if spi.LessByOrder(later, earlier, specs) {
-		t.Fatal("the later date must not sort first ascending")
+}
+
+// assertOrder checks that want is the strict order under spec, for every pair.
+func assertOrder(t *testing.T, spec spi.OrderSpec, want ...*spi.Entity) {
+	t.Helper()
+	specs := []spi.OrderSpec{spec}
+	for i, a := range want {
+		for _, b := range want[i+1:] {
+			if !spi.LessByOrder(a, b, specs) || spi.LessByOrder(b, a, specs) {
+				t.Errorf("%+v: %s %s must sort before %s %s", spec, a.Meta.ID, a.Data, b.Meta.ID, b.Data)
+			}
+		}
 	}
-	desc := []spi.OrderSpec{{Path: "creationDate", Source: spi.SourceMeta, Kind: spi.OrderTemporal, Desc: true}}
-	if !spi.LessByOrder(later, earlier, desc) {
-		t.Fatal("the later date must sort first descending")
+}
+
+// TestOrderTemporal_DataField: a data field of one date or time type orders
+// chronologically at full precision, not by its stored text, and the entity id
+// breaks a tie. A present value of another type sorts after the dates, by its
+// text, and before absent values, in both directions. The ids run against the
+// wanted order except where they break a tie.
+func TestOrderTemporal_DataField(t *testing.T) {
+	cases := []struct {
+		name      string
+		typ       spi.DataType
+		asc, desc []*spi.Entity
+	}{
+		{
+			name: "zoned date-times order by instant", typ: spi.ZonedDateTime,
+			asc: []*spi.Entity{
+				ent("e", `{"v":"2024-01-01T01:00:00+02:00"}`), // 23:00Z the day before; its text sorts after the next
+				ent("d", `{"v":"2024-01-01T00:00:00Z"}`),
+				ent("c", `{"v":"2024-01-01T00:00:00.0000001Z"}`), // its text sorts before "...00Z"
+				ent("a", `{"v":"2024-01-01T01:00:00.0000002+01:00"}`),
+				ent("b", `{"v":"2024-01-01T00:00:00.0000002Z"}`), // the same instant
+			},
+			desc: []*spi.Entity{
+				ent("a", `{"v":"2024-01-01T01:00:00.0000002+01:00"}`),
+				ent("b", `{"v":"2024-01-01T00:00:00.0000002Z"}`),
+				ent("c", `{"v":"2024-01-01T00:00:00.0000001Z"}`),
+				ent("d", `{"v":"2024-01-01T00:00:00Z"}`),
+				ent("e", `{"v":"2024-01-01T01:00:00+02:00"}`),
+			},
+		},
+		{
+			name: "local times order by the clock", typ: spi.LocalTime,
+			asc: []*spi.Entity{
+				ent("d", `{"v":"09:59:59.999999999"}`),
+				ent("b", `{"v":"10:00:00"}`),
+				ent("c", `{"v":"10:00"}`), // the same time; its text sorts first
+				ent("a", `{"v":"10:00:00.000000001"}`),
+			},
+			desc: []*spi.Entity{
+				ent("a", `{"v":"10:00:00.000000001"}`),
+				ent("b", `{"v":"10:00:00"}`),
+				ent("c", `{"v":"10:00"}`),
+				ent("d", `{"v":"09:59:59.999999999"}`),
+			},
+		},
+		{
+			name: "values of another type sort after the dates", typ: spi.LocalDate,
+			asc: []*spi.Entity{
+				ent("i", `{"v":"0001-01-01"}`), // the zero time.Time is a date like any other
+				ent("h", `{"v":"2024-01-01"}`),
+				ent("g", `{"v":"2023"}`),
+				ent("f", `{"v":5}`),
+				ent("e", `{"v":"abc"}`),
+				ent("a", `{}`),
+				ent("b", `{"v":null}`),
+			},
+			desc: []*spi.Entity{
+				ent("h", `{"v":"2024-01-01"}`),
+				ent("i", `{"v":"0001-01-01"}`),
+				ent("e", `{"v":"abc"}`),
+				ent("f", `{"v":5}`),
+				ent("g", `{"v":"2023"}`),
+				ent("a", `{}`),
+				ent("b", `{"v":null}`),
+			},
+		},
 	}
-	tied := &spi.Entity{Meta: spi.EntityMeta{ID: "ccc", CreationDate: earlier.Meta.CreationDate}}
-	if !spi.LessByOrder(earlier, tied, specs) || spi.LessByOrder(tied, earlier, specs) {
-		t.Fatal("equal dates must fall through to the entity id (bbb < ccc)")
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			spec := spi.OrderSpec{Path: "v", Source: spi.SourceData, Kind: spi.OrderTemporal, Type: c.typ}
+			assertOrder(t, spec, c.asc...)
+			spec.Desc = true
+			assertOrder(t, spec, c.desc...)
+		})
 	}
 }
 

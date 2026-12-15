@@ -181,9 +181,8 @@ func produceDecimalInRange(t DataType, value Decimal, op FilterOp) (NumericSubCo
 		// BIG_DECIMAL bucket is magnitude-only with isPrecise ≡ true and no
 		// rounding (PolymorphicNumberConversions.kt:178-186): the scale≤18
 		// restriction is a Trino storage constraint, irrelevant to a search
-		// condition, so a high-scale-but-in-magnitude value that
-		// ParseStringOrNull(BIG_DECIMAL) would reject is still emitted here
-		// verbatim as a BIG_DECIMAL condition.
+		// condition, so a high-scale-but-in-magnitude value is still emitted
+		// here verbatim as a BIG_DECIMAL condition.
 		return NumericSubCondition{Type: BigDecimal, Value: value, Op: op}, true
 	case Double:
 		if isDoubleBucketPrecise(value) {

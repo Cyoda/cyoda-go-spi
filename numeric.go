@@ -76,9 +76,8 @@ func ClassifyDecimal(d Decimal) DataType {
 }
 
 // isDoubleEnvelope reports whether d (assumed StripTrailingZeros'd already)
-// fits the DOUBLE envelope: precision ≤ 15 AND |scale| ≤ 292. Shared by
-// ClassifyDecimal and ParseStringOrNull's Double branch (DataType.kt:140-143,
-// ParserFunctions.kt:35-59).
+// fits the DOUBLE envelope: precision ≤ 15 AND |scale| ≤ 292. Used by
+// ClassifyDecimal (DataType.kt:140-143, ParserFunctions.kt:35-59).
 func isDoubleEnvelope(d Decimal) bool {
 	precision := d.Precision()
 	scale := int(d.scale)
@@ -92,9 +91,8 @@ func isDoubleEnvelope(d Decimal) bool {
 // isInt128Decimal reports whether d (assumed StripTrailingZeros'd already)
 // fits Trino's fixed-scale-18 BIG_DECIMAL Int128 envelope — either the
 // "definite" precision/exponent bound or the "loose" bound, verified by an
-// actual SetScale(18) + IsInt128 check. Shared by ClassifyDecimal and
-// ParseStringOrNull's BigDecimal branch (DataType.kt:140-143,
-// ParserFunctions.kt:35-59).
+// actual SetScale(18) + IsInt128 check. Used by ClassifyDecimal
+// (DataType.kt:140-143, ParserFunctions.kt:35-59).
 func isInt128Decimal(d Decimal) bool {
 	precision := d.Precision()
 	scale := int(d.scale)

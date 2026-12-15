@@ -99,12 +99,21 @@ func TestPushdownCorpus_GeneratedFilters(t *testing.T) {
 		if _, err := spi.ClassifyType([]spi.DataType{typ}); err != nil {
 			continue // no comparison: NULL and BYTE_ARRAY
 		}
+		if typ == spi.Character || typ == spi.TimeUUIDType {
+			continue // never declared on a data field: no operand has the type
+		}
 		for _, op := range []spi.FilterOp{spi.FilterEq, spi.FilterNe, spi.FilterIsNull, spi.FilterNotNull} {
 			require.True(t, seen[fmt.Sprintf("data [%s] %s", typ, op)], "no generated filter has the op %s on a [%s] field", op, typ)
 		}
 	}
 	for _, declared := range temporalDeclared {
-		for _, op := range slices.Concat(compareOps, rangeOps, stringOps) {
+		for _, op := range slices.Concat(compareOps, rangeOps) {
+			require.True(t, seen[fmt.Sprintf("data %s %s selects", describeDeclared(declared), op)],
+				"no generated %s filter on a %s field selects a row", op, describeDeclared(declared))
+		}
+	}
+	for _, declared := range [][]spi.DataType{{spi.ZonedDateTime, spi.String}, {spi.LocalDate, spi.String}, {spi.Integer, spi.String}} {
+		for _, op := range stringOps {
 			require.True(t, seen[fmt.Sprintf("data %s %s selects", describeDeclared(declared), op)],
 				"no generated %s filter on a %s field selects a row", op, describeDeclared(declared))
 		}
@@ -116,7 +125,7 @@ func TestPushdownCorpus_GeneratedFilters(t *testing.T) {
 		"[INTEGER, STRING]", "[LONG, DOUBLE]", "[ZONED_DATE_TIME, STRING]",
 		"path v", "path a.b", "path tags[0]", "path obj.0", "path tags[*]",
 		"path id", "path state", "path transitionForLatestSave", "path transactionId", "path creationDate", "path lastUpdateTime",
-		"json.Number operand", "quoted number operand",
+		"json.Number operand", "numeric text operand", "boolean operand",
 	} {
 		require.True(t, seen[want], "no generated filter has %s", want)
 	}
@@ -141,26 +150,21 @@ func collectFeatures(f spi.Filter, seen map[string]bool) {
 			seen["json.Number operand"] = true
 		case string:
 			if _, err := spi.ParseDecimal(x); err == nil {
-				seen["quoted number operand"] = true
+				seen["numeric text operand"] = true
 			}
+		case bool:
+			seen["boolean operand"] = true
 		}
 	}
 }
 
-// Every leaf on a date field has the coercion a backend is handed for one.
-func TestPushdownCorpus_TemporalLeavesAreStamped(t *testing.T) {
-	for _, declared := range temporalDeclared {
-		for _, f := range []spi.Filter{
-			compareLeaf(spi.FilterGte, "a.b", "2024-09-09", declared...),
-			rangeLeaf(spi.FilterBetween, "tags[0]", "2024", "2025", declared...),
-			presenceLeaf(spi.FilterNotNull, "tags[*]", declared...),
-		} {
-			require.Equal(t, spi.CoerceTemporal, f.Coercion, describeFilter(f))
-			require.Equal(t, declared, f.Declared)
-		}
+// Every refused case is refused by the kernel as an operand of no type.
+func TestPushdownCorpus_RefusedOperands(t *testing.T) {
+	require.NotEmpty(t, refusedOperandCases)
+	for _, c := range refusedOperandCases {
+		_, err := spi.Prepare(c.filter)
+		require.ErrorIs(t, err, spi.ErrOperandTypeMismatch, "%s: %s", c.name, describeFilter(c.filter))
 	}
-	require.Equal(t, spi.CoerceNone, compareLeaf(spi.FilterEq, "v", "a", spi.String).Coercion)
-	require.Equal(t, spi.CoerceTemporal, metaLeaf(spi.FilterEq, "creationDate", "2024").Coercion)
 }
 
 // The sample has the filters that a random choice could leave out.

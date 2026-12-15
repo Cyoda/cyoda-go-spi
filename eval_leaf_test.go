@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -36,8 +35,8 @@ func storedFrom(raw *string) gjson.Result {
 type evalRow struct {
 	name     string
 	op       FilterOp
-	operand  string
-	values   []string
+	operand  any
+	values   []any
 	declared []DataType
 	stored   *string // nil = absent
 	want     bool
@@ -50,27 +49,31 @@ func oracleRows() []evalRow {
 	u := "6ba7b810-9dad-11d1-80b4-00c04fd430c8" // a v1 UUID
 	return []evalRow{
 		// --- C.1 polymorphic expansion --------------------------------------
-		{"poly int|str eq 30 -> stored int", FilterEq, "30", nil, []DataType{Integer, String}, strp("30"), true},
-		{"poly int|str eq 30 -> stored str", FilterEq, "30", nil, []DataType{Integer, String}, strp(`"30"`), true},
-		{"poly int|str eq 30 -> stored int 31", FilterEq, "30", nil, []DataType{Integer, String}, strp("31"), false},
+		{"poly int|str eq 30 -> stored int", FilterEq, json.Number("30"), nil, []DataType{Integer, String}, strp("30"), true},
+		// A number compares with stored numbers only, and text with stored
+		// text only: no value is converted between JSON types.
+		{"poly int|str eq 30 -> stored str (a number is not text)", FilterEq, json.Number("30"), nil, []DataType{Integer, String}, strp(`"30"`), false},
+		{"poly int|str eq text 30 -> stored str", FilterEq, "30", nil, []DataType{Integer, String}, strp(`"30"`), true},
+		{"poly int|str eq text 30 -> stored int (text is not a number)", FilterEq, "30", nil, []DataType{Integer, String}, strp("30"), false},
+		{"poly int|str eq 30 -> stored int 31", FilterEq, json.Number("30"), nil, []DataType{Integer, String}, strp("31"), false},
 		{"poly int|str eq hello -> stored str (no error)", FilterEq, "hello", nil, []DataType{Integer, String}, strp(`"hello"`), true},
 		{"poly int|str eq hello -> stored int (no match)", FilterEq, "hello", nil, []DataType{Integer, String}, strp("5"), false},
-		{"poly dbl|int gte 12.78 -> stored int 13 (ceiling)", FilterGte, "12.78", nil, []DataType{Double, Integer}, strp("13"), true},
-		{"poly dbl|int gte 12.78 -> stored int 12", FilterGte, "12.78", nil, []DataType{Double, Integer}, strp("12"), false},
-		{"poly dbl|int gte 12.78 -> stored dbl 12.9", FilterGte, "12.78", nil, []DataType{Double, Integer}, strp("12.9"), true},
+		{"poly dbl|int gte 12.78 -> stored int 13 (ceiling)", FilterGte, json.Number("12.78"), nil, []DataType{Double, Integer}, strp("13"), true},
+		{"poly dbl|int gte 12.78 -> stored int 12", FilterGte, json.Number("12.78"), nil, []DataType{Double, Integer}, strp("12"), false},
+		{"poly dbl|int gte 12.78 -> stored dbl 12.9", FilterGte, json.Number("12.78"), nil, []DataType{Double, Integer}, strp("12.9"), true},
 
 		// --- C.5 assignability + negative-on-absent -------------------------
-		{"assign 5 -> [LONG] eq", FilterEq, "5", nil, []DataType{Long}, strp("5"), true},
-		{"assign 6 -> [LONG] gt 5", FilterGt, "5", nil, []DataType{Long}, strp("6"), true},
-		{"ne 30 on absent -> non-match", FilterNe, "30", nil, []DataType{Integer}, nil, false},
+		{"assign 5 -> [LONG] eq", FilterEq, json.Number("5"), nil, []DataType{Long}, strp("5"), true},
+		{"assign 6 -> [LONG] gt 5", FilterGt, json.Number("5"), nil, []DataType{Long}, strp("6"), true},
+		{"ne 30 on absent -> non-match", FilterNe, json.Number("30"), nil, []DataType{Integer}, nil, false},
 		{"ine on absent -> non-match", FilterINe, "hello", nil, []DataType{String}, nil, false},
 		{"inot_contains on absent -> non-match", FilterINotContains, "x", nil, []DataType{String}, nil, false},
-		{"ne 30 on present 40 -> match", FilterNe, "30", nil, []DataType{Integer}, strp("40"), true},
-		{"ne 30 on present 30 -> non-match", FilterNe, "30", nil, []DataType{Integer}, strp("30"), false},
-		{"ne 30 on null -> non-match", FilterNe, "30", nil, []DataType{Integer}, strp("null"), false},
+		{"ne 30 on present 40 -> match", FilterNe, json.Number("30"), nil, []DataType{Integer}, strp("40"), true},
+		{"ne 30 on present 30 -> non-match", FilterNe, json.Number("30"), nil, []DataType{Integer}, strp("30"), false},
+		{"ne 30 on null -> non-match", FilterNe, json.Number("30"), nil, []DataType{Integer}, strp("null"), false},
 
 		// --- C.6 string ops (textual-only) + LIKE ---------------------------
-		{"contains 5 on numeric -> non-match", FilterContains, "5", nil, []DataType{Integer}, strp("55"), false},
+		{"contains 5 on a stored number -> non-match", FilterContains, "5", nil, []DataType{Integer, String}, strp("55"), false},
 		{"contains ell -> match", FilterContains, "ell", nil, []DataType{String}, strp(`"hello"`), true},
 		{"contains xyz -> non-match", FilterContains, "xyz", nil, []DataType{String}, strp(`"hello"`), false},
 		{"starts_with he -> match", FilterStartsWith, "he", nil, []DataType{String}, strp(`"hello"`), true},
@@ -80,7 +83,7 @@ func oracleRows() []evalRow {
 		{"ine HELLO -> non-match", FilterINe, "HELLO", nil, []DataType{String}, strp(`"hello"`), false},
 		{"inot_contains ELL on hello -> non-match", FilterINotContains, "ELL", nil, []DataType{String}, strp(`"hello"`), false},
 		{"inot_contains xyz on hello -> match", FilterINotContains, "xyz", nil, []DataType{String}, strp(`"hello"`), true},
-		{"contains on non-textual bool -> non-match", FilterContains, "true", nil, []DataType{Boolean}, strp("true"), false},
+		{"contains on a stored bool -> non-match", FilterContains, "true", nil, []DataType{Boolean, String}, strp("true"), false},
 
 		// --- case-sensitive negatives: NOT_CONTAINS / NOT_STARTS_WITH /
 		// NOT_ENDS_WITH (null-uniform: absent/null -> non-match, not !positive) --
@@ -99,7 +102,7 @@ func oracleRows() []evalRow {
 		// coerces and disagrees here (`55 NOT LIKE '%5%'` is false), because
 		// SQL stringifies the numeric operand where cyoda-go deliberately
 		// does not.
-		{"not_contains on non-textual numeric -> match (unsatisfiable, follows polarity)", FilterNotContains, "5", nil, []DataType{Integer}, strp("55"), true},
+		{"not_contains on non-textual numeric -> match (unsatisfiable, follows polarity)", FilterNotContains, "5", nil, []DataType{Integer, String}, strp("55"), true},
 
 		{"not_starts_with on absent -> non-match", FilterNotStartsWith, "x", nil, []DataType{String}, nil, false},
 		{"not_starts_with on null -> non-match", FilterNotStartsWith, "x", nil, []DataType{String}, strp("null"), false},
@@ -111,7 +114,7 @@ func oracleRows() []evalRow {
 		// no candidate to test and the negative operator follows polarity.
 		// (Not the numeric-precision/PostgreSQL rationale — see the comment
 		// on the NOT_CONTAINS row above.)
-		{"not_starts_with on non-textual numeric -> match (unsatisfiable, follows polarity)", FilterNotStartsWith, "5", nil, []DataType{Integer}, strp("55"), true},
+		{"not_starts_with on non-textual numeric -> match (unsatisfiable, follows polarity)", FilterNotStartsWith, "5", nil, []DataType{Integer, String}, strp("55"), true},
 
 		{"not_ends_with on absent -> non-match", FilterNotEndsWith, "x", nil, []DataType{String}, nil, false},
 		{"not_ends_with on null -> non-match", FilterNotEndsWith, "x", nil, []DataType{String}, strp("null"), false},
@@ -123,7 +126,7 @@ func oracleRows() []evalRow {
 		// no candidate to test and the negative operator follows polarity.
 		// (Not the numeric-precision/PostgreSQL rationale — see the comment
 		// on the NOT_CONTAINS row above.)
-		{"not_ends_with on non-textual numeric -> match (unsatisfiable, follows polarity)", FilterNotEndsWith, "5", nil, []DataType{Integer}, strp("55"), true},
+		{"not_ends_with on non-textual numeric -> match (unsatisfiable, follows polarity)", FilterNotEndsWith, "5", nil, []DataType{Integer, String}, strp("55"), true},
 
 		{"like foo% -> foobar", FilterLike, "foo%", nil, []DataType{String}, strp(`"foobar"`), true},
 		{"like foo% anchored -> xfoobar", FilterLike, "foo%", nil, []DataType{String}, strp(`"xfoobar"`), false},
@@ -138,23 +141,23 @@ func oracleRows() []evalRow {
 		{"matches [0-9]+ anchored -> 12a", FilterMatchesRegex, "[0-9]+", nil, []DataType{String}, strp(`"12a"`), false},
 
 		// --- C.8 BETWEEN (exclusive), null unary, uuid, bool ----------------
-		{"between 10..20 -> 15", FilterBetween, "", []string{"10", "20"}, []DataType{Integer}, strp("15"), true},
-		{"between 10..20 exclusive lo -> 10", FilterBetween, "", []string{"10", "20"}, []DataType{Integer}, strp("10"), false},
-		{"between 10..20 exclusive hi -> 20", FilterBetween, "", []string{"10", "20"}, []DataType{Integer}, strp("20"), false},
-		{"between 10..20 -> 25", FilterBetween, "", []string{"10", "20"}, []DataType{Integer}, strp("25"), false},
+		{"between 10..20 -> 15", FilterBetween, "", []any{json.Number("10"), json.Number("20")}, []DataType{Integer}, strp("15"), true},
+		{"between 10..20 exclusive lo -> 10", FilterBetween, "", []any{json.Number("10"), json.Number("20")}, []DataType{Integer}, strp("10"), false},
+		{"between 10..20 exclusive hi -> 20", FilterBetween, "", []any{json.Number("10"), json.Number("20")}, []DataType{Integer}, strp("20"), false},
+		{"between 10..20 -> 25", FilterBetween, "", []any{json.Number("10"), json.Number("20")}, []DataType{Integer}, strp("25"), false},
 
 		// --- BETWEEN_INCLUSIVE (same range, inclusive bounds) ---------------
-		{"between_inclusive 10..20 -> inclusive lo 10", FilterBetweenInclusive, "", []string{"10", "20"}, []DataType{Integer}, strp("10"), true},
-		{"between_inclusive 10..20 -> 15", FilterBetweenInclusive, "", []string{"10", "20"}, []DataType{Integer}, strp("15"), true},
-		{"between_inclusive 10..20 -> inclusive hi 20", FilterBetweenInclusive, "", []string{"10", "20"}, []DataType{Integer}, strp("20"), true},
-		{"between_inclusive 10..20 -> below range 9", FilterBetweenInclusive, "", []string{"10", "20"}, []DataType{Integer}, strp("9"), false},
-		{"between_inclusive 10..20 -> above range 21", FilterBetweenInclusive, "", []string{"10", "20"}, []DataType{Integer}, strp("21"), false},
+		{"between_inclusive 10..20 -> inclusive lo 10", FilterBetweenInclusive, "", []any{json.Number("10"), json.Number("20")}, []DataType{Integer}, strp("10"), true},
+		{"between_inclusive 10..20 -> 15", FilterBetweenInclusive, "", []any{json.Number("10"), json.Number("20")}, []DataType{Integer}, strp("15"), true},
+		{"between_inclusive 10..20 -> inclusive hi 20", FilterBetweenInclusive, "", []any{json.Number("10"), json.Number("20")}, []DataType{Integer}, strp("20"), true},
+		{"between_inclusive 10..20 -> below range 9", FilterBetweenInclusive, "", []any{json.Number("10"), json.Number("20")}, []DataType{Integer}, strp("9"), false},
+		{"between_inclusive 10..20 -> above range 21", FilterBetweenInclusive, "", []any{json.Number("10"), json.Number("20")}, []DataType{Integer}, strp("21"), false},
 
 		// --- string BETWEEN / BETWEEN_INCLUSIVE (lexicographic bounds) ------
-		{"str between abc..abe -> exclusive lo abc", FilterBetween, "", []string{"abc", "abe"}, []DataType{String}, strp(`"abc"`), false},
-		{"str between abc..abe -> inside abd", FilterBetween, "", []string{"abc", "abe"}, []DataType{String}, strp(`"abd"`), true},
-		{"str between_inclusive abc..abe -> inclusive lo abc", FilterBetweenInclusive, "", []string{"abc", "abe"}, []DataType{String}, strp(`"abc"`), true},
-		{"str between_inclusive abc..abe -> inclusive hi abe", FilterBetweenInclusive, "", []string{"abc", "abe"}, []DataType{String}, strp(`"abe"`), true},
+		{"str between abc..abe -> exclusive lo abc", FilterBetween, "", []any{"abc", "abe"}, []DataType{String}, strp(`"abc"`), false},
+		{"str between abc..abe -> inside abd", FilterBetween, "", []any{"abc", "abe"}, []DataType{String}, strp(`"abd"`), true},
+		{"str between_inclusive abc..abe -> inclusive lo abc", FilterBetweenInclusive, "", []any{"abc", "abe"}, []DataType{String}, strp(`"abc"`), true},
+		{"str between_inclusive abc..abe -> inclusive hi abe", FilterBetweenInclusive, "", []any{"abc", "abe"}, []DataType{String}, strp(`"abe"`), true},
 
 		{"is_null on absent -> true", FilterIsNull, "", nil, []DataType{Integer}, nil, true},
 		{"is_null on null -> true", FilterIsNull, "", nil, []DataType{Integer}, strp("null"), true},
@@ -165,25 +168,26 @@ func oracleRows() []evalRow {
 
 		{"uuid eq -> same", FilterEq, u, nil, []DataType{UUIDType}, strp(`"` + u + `"`), true},
 		{"uuid eq -> other", FilterEq, u, nil, []DataType{UUIDType}, strp(`"6ba7b811-9dad-11d1-80b4-00c04fd430c8"`), false},
-		{"bool eq true -> true", FilterEq, "true", nil, []DataType{Boolean}, strp("true"), true},
-		{"bool eq true -> false", FilterEq, "true", nil, []DataType{Boolean}, strp("false"), false},
+		{"bool eq true -> true", FilterEq, true, nil, []DataType{Boolean}, strp("true"), true},
+		{"bool eq true -> false", FilterEq, true, nil, []DataType{Boolean}, strp("false"), false},
+		{"bool ne true -> false", FilterNe, true, nil, []DataType{Boolean}, strp("false"), true},
 
 		// --- precision beyond 2^53 ------------------------------------------
-		{"precise long eq beyond 2^53 -> match", FilterEq, "9007199254740993", nil, []DataType{Long}, strp("9007199254740993"), true},
-		{"precise long eq beyond 2^53 -> off-by-one", FilterEq, "9007199254740992", nil, []DataType{Long}, strp("9007199254740993"), false},
+		{"precise long eq beyond 2^53 -> match", FilterEq, json.Number("9007199254740993"), nil, []DataType{Long}, strp("9007199254740993"), true},
+		{"precise long eq beyond 2^53 -> off-by-one", FilterEq, json.Number("9007199254740992"), nil, []DataType{Long}, strp("9007199254740993"), false},
 
 		// --- 20-digit precision, both ends (operand string AND stored raw
 		// JSON text survive to the compare without float64 truncation) -------
-		{"20-digit precise eq -> match", FilterEq, "12345678901234567890", nil, []DataType{BigInteger}, strp("12345678901234567890"), true},
-		{"20-digit precise eq -> off-by-one at the 20th digit -> non-match", FilterEq, "12345678901234567890", nil, []DataType{BigInteger}, strp("12345678901234567891"), false},
+		{"20-digit precise eq -> match", FilterEq, json.Number("12345678901234567890"), nil, []DataType{BigInteger}, strp("12345678901234567890"), true},
+		{"20-digit precise eq -> off-by-one at the 20th digit -> non-match", FilterEq, json.Number("12345678901234567890"), nil, []DataType{BigInteger}, strp("12345678901234567891"), false},
 
 		// --- a type accepts the operand but every bucket drops it (no
 		// candidate sub-condition survives): EQ is a positive operator, so a
 		// no-candidate comparison is a non-match. (NE over the identical
 		// no-candidate expansion is a match — see
 		// TestEvalLeaf_UnsatisfiableComparisonFollowsPolarity.) -------------
-		{"no candidate: [INT] eq 12.5 stored 12 -> non-match", FilterEq, "12.5", nil, []DataType{Integer}, strp("12"), false},
-		{"no candidate: [INT] eq 12.5 stored 13 -> non-match", FilterEq, "12.5", nil, []DataType{Integer}, strp("13"), false},
+		{"no candidate: [INT] eq 12.5 stored 12 -> non-match", FilterEq, json.Number("12.5"), nil, []DataType{Integer}, strp("12"), false},
+		{"no candidate: [INT] eq 12.5 stored 13 -> non-match", FilterEq, json.Number("12.5"), nil, []DataType{Integer}, strp("13"), false},
 
 		// --- out-of-range numeric bucket → NOT_NULL degenerate (entity-search.md
 		// §6 Step 2 / worked example `[BYTE], LESS_THAN "300" -> NotNull`; cyoda-go
@@ -191,9 +195,9 @@ func oracleRows() []evalRow {
 		// carries the same ABOVE-ceiling/BELOW-floor semantics: the bucket
 		// degenerates to "any stored value of that type", matching regardless of
 		// magnitude or sign). ---------------------------------------------------
-		{"int lt above-ceiling -> NOT_NULL (matches any stored int, positive)", FilterLt, "5000000000", nil, []DataType{Integer}, strp("999999"), true},
-		{"int lt above-ceiling -> NOT_NULL (matches any stored int, negative)", FilterLt, "5000000000", nil, []DataType{Integer}, strp("-999999"), true},
-		{"int gt below-floor -> NOT_NULL (matches any stored int)", FilterGt, "-5000000000", nil, []DataType{Integer}, strp("0"), true},
+		{"int lt above-ceiling -> NOT_NULL (matches any stored int, positive)", FilterLt, json.Number("5000000000"), nil, []DataType{Integer}, strp("999999"), true},
+		{"int lt above-ceiling -> NOT_NULL (matches any stored int, negative)", FilterLt, json.Number("5000000000"), nil, []DataType{Integer}, strp("-999999"), true},
+		{"int gt below-floor -> NOT_NULL (matches any stored int)", FilterGt, json.Number("-5000000000"), nil, []DataType{Integer}, strp("0"), true},
 
 		// --- string ordering (monomorphic String, comparables) -------------
 		{"str gt -> lexicographic", FilterGt, "abc", nil, []DataType{String}, strp(`"abd"`), true},
@@ -215,59 +219,40 @@ func oracleRows() []evalRow {
 		{"year gte 2024 -> stored 2024", FilterGte, "2024", nil, []DataType{Year}, strp(`"2024"`), true},
 		{"year gte 2024 -> stored 2023", FilterGte, "2024", nil, []DataType{Year}, strp(`"2023"`), false},
 		{"year gte 2024 -> stored 2025", FilterGte, "2024", nil, []DataType{Year}, strp(`"2025"`), true},
-		// Op-mutation: LocalDate operand downscaled to YEAR turns gte into gt
-		// (floored to 2024-01-01), so stored 2024 is NOT >= and must not match.
-		{"year gte 2024-09-09 (mutated gt) -> stored 2024", FilterGte, "2024-09-09", nil, []DataType{Year}, strp(`"2024"`), false},
-		{"year gte 2024-09-09 (mutated gt) -> stored 2025", FilterGte, "2024-09-09", nil, []DataType{Year}, strp(`"2025"`), true},
-
-		// --- temporal imprecise EQUALS dropped (entity-search.md section 6
-		// Step 3: "EQUALS on an imprecise value -> dropped", the temporal
-		// analogue of the numeric imprecise-EQUALS void rule above). A YEAR
-		// bucket cannot precisely hold a day-of-year, so EQUALS against it is
-		// void regardless of the stored value. -------------------------------
-		{"year eq 2024-09-09 imprecise -> dropped (void, non-match)", FilterEq, "2024-09-09", nil, []DataType{Year}, strp(`"2024"`), false},
-
-		// --- entity-search.md section 6 worked example (literal): [YEAR,
-		// LOCAL_DATE], GREATER_OR_EQUAL "2024-09-09" ->
-		// OR(localDates>=2024-09-09, years>2024). Combines the identity
-		// LOCAL_DATE branch with the imprecise-downscaled, op-mutated YEAR
-		// branch in a single polymorphic declared set. -----------------------
+		// --- a date operand on a field of several date types compares only
+		// with stored values of its own type: a date is not cut to a year,
+		// and a stored year is not moved to a date. -------------------------
 		{"poly year|local_date gte 2024-09-09 -> stored local_date same day", FilterGte, "2024-09-09", nil, []DataType{Year, LocalDate}, strp(`"2024-09-09"`), true},
 		{"poly year|local_date gte 2024-09-09 -> stored local_date earlier", FilterGte, "2024-09-09", nil, []DataType{Year, LocalDate}, strp(`"2024-09-08"`), false},
-		{"poly year|local_date gte 2024-09-09 -> stored year 2024 (not > floor)", FilterGte, "2024-09-09", nil, []DataType{Year, LocalDate}, strp(`"2024"`), false},
-		{"poly year|local_date gte 2024-09-09 -> stored year 2025", FilterGte, "2024-09-09", nil, []DataType{Year, LocalDate}, strp(`"2025"`), true},
+		{"poly year|local_date gte 2024-09-09 -> stored year 2024 (another type)", FilterGte, "2024-09-09", nil, []DataType{Year, LocalDate}, strp(`"2024"`), false},
+		{"poly year|local_date gte 2024-09-09 -> stored year 2025 (another type)", FilterGte, "2024-09-09", nil, []DataType{Year, LocalDate}, strp(`"2025"`), false},
+		{"poly year|local_date ne 2024-09-09 -> stored year 2024 (another type, negative)", FilterNe, "2024-09-09", nil, []DataType{Year, LocalDate}, strp(`"2024"`), true},
+		{"poly year|local_date gte 2024 -> stored year 2025", FilterGte, "2024", nil, []DataType{Year, LocalDate}, strp(`"2025"`), true},
+		{"poly year|local_date gte 2024 -> stored local_date (another type)", FilterGte, "2024", nil, []DataType{Year, LocalDate}, strp(`"2025-01-01"`), false},
 
-		// --- meta temporal coarse operand (design spec section 4 / coverage
-		// matrix: meta fields are monomorphic ZONED_DATE_TIME but accept a
-		// coarse operand like "2024", classified as YEAR then upscaled to the
-		// instant at start-of-year UTC; op is never mutated on upscale). ------
-		{"meta zdt gte coarse year 2024 -> stored later in year", FilterGte, "2024", nil, []DataType{ZonedDateTime}, strp(`"2024-06-01T00:00:00Z"`), true},
-		{"meta zdt gte coarse year 2024 -> stored prior year", FilterGte, "2024", nil, []DataType{ZonedDateTime}, strp(`"2023-12-31T23:59:59Z"`), false},
-
-		// --- polymorphic false-positive guard (type-slot exact match) -------
-		// [YEAR, ZONED_DATE_TIME] gte a ZDT operand: the YEAR branch floors to
-		// {YEAR gt 2024-01-01}. A stored ZonedDateTime must compare ONLY against
-		// the ZDT sub-condition, never spuriously satisfy the YEAR branch.
+		// --- [YEAR, ZONED_DATE_TIME] gte a ZDT operand: a stored
+		// ZonedDateTime compares with it, a stored year does not. -----------
 		{"poly year|zdt gte -> stored zdt earlier (no false positive)", FilterGte, "2024-09-09T00:00:00Z", nil, []DataType{Year, ZonedDateTime}, strp(`"2024-06-01T00:00:00Z"`), false},
 		{"poly year|zdt gte -> stored zdt later", FilterGte, "2024-09-09T00:00:00Z", nil, []DataType{Year, ZonedDateTime}, strp(`"2024-12-01T00:00:00Z"`), true},
+		{"poly year|zdt gte -> stored year (another type)", FilterGte, "2024-09-09T00:00:00Z", nil, []DataType{Year, ZonedDateTime}, strp(`"2025"`), false},
 
 		// --- temporal BETWEEN on a coarse (non-ZonedDateTime) subtype -------
-		{"local_date between -> inside", FilterBetween, "", []string{"2024-03-01", "2024-09-01"}, []DataType{LocalDate}, strp(`"2024-06-15"`), true},
-		{"local_date between exclusive lo", FilterBetween, "", []string{"2024-03-01", "2024-09-01"}, []DataType{LocalDate}, strp(`"2024-03-01"`), false},
-		{"local_date between -> below range", FilterBetween, "", []string{"2024-03-01", "2024-09-01"}, []DataType{LocalDate}, strp(`"2023-12-31"`), false},
+		{"local_date between -> inside", FilterBetween, "", []any{"2024-03-01", "2024-09-01"}, []DataType{LocalDate}, strp(`"2024-06-15"`), true},
+		{"local_date between exclusive lo", FilterBetween, "", []any{"2024-03-01", "2024-09-01"}, []DataType{LocalDate}, strp(`"2024-03-01"`), false},
+		{"local_date between -> below range", FilterBetween, "", []any{"2024-03-01", "2024-09-01"}, []DataType{LocalDate}, strp(`"2023-12-31"`), false},
 
 		// --- temporal BETWEEN_INCLUSIVE: same bounds, boundary values now match
-		{"local_date between_inclusive -> inclusive lo", FilterBetweenInclusive, "", []string{"2024-03-01", "2024-09-01"}, []DataType{LocalDate}, strp(`"2024-03-01"`), true},
-		{"local_date between_inclusive -> inclusive hi", FilterBetweenInclusive, "", []string{"2024-03-01", "2024-09-01"}, []DataType{LocalDate}, strp(`"2024-09-01"`), true},
-		{"local_date between_inclusive -> inside", FilterBetweenInclusive, "", []string{"2024-03-01", "2024-09-01"}, []DataType{LocalDate}, strp(`"2024-06-15"`), true},
-		{"local_date between_inclusive -> below range", FilterBetweenInclusive, "", []string{"2024-03-01", "2024-09-01"}, []DataType{LocalDate}, strp(`"2023-12-31"`), false},
+		{"local_date between_inclusive -> inclusive lo", FilterBetweenInclusive, "", []any{"2024-03-01", "2024-09-01"}, []DataType{LocalDate}, strp(`"2024-03-01"`), true},
+		{"local_date between_inclusive -> inclusive hi", FilterBetweenInclusive, "", []any{"2024-03-01", "2024-09-01"}, []DataType{LocalDate}, strp(`"2024-09-01"`), true},
+		{"local_date between_inclusive -> inside", FilterBetweenInclusive, "", []any{"2024-03-01", "2024-09-01"}, []DataType{LocalDate}, strp(`"2024-06-15"`), true},
+		{"local_date between_inclusive -> below range", FilterBetweenInclusive, "", []any{"2024-03-01", "2024-09-01"}, []DataType{LocalDate}, strp(`"2023-12-31"`), false},
 
 		// --- UnboundDecimal oracle rows (verbatim bounds, no rounding) ------
-		{"ubd eq -> match", FilterEq, "3.14", nil, []DataType{UnboundDecimal}, strp("3.14"), true},
-		{"ubd eq -> non-match", FilterEq, "3.14", nil, []DataType{UnboundDecimal}, strp("3.15"), false},
-		{"ubd gt -> match", FilterGt, "3.14", nil, []DataType{UnboundDecimal}, strp("3.15"), true},
-		{"ubd lte -> match", FilterLte, "100", nil, []DataType{UnboundDecimal}, strp("99.5"), true},
-		{"ubd gte precise beyond 2^53", FilterGte, "9007199254740993", nil, []DataType{UnboundDecimal}, strp("9007199254740993"), true},
+		{"ubd eq -> match", FilterEq, json.Number("3.14"), nil, []DataType{UnboundDecimal}, strp("3.14"), true},
+		{"ubd eq -> non-match", FilterEq, json.Number("3.14"), nil, []DataType{UnboundDecimal}, strp("3.15"), false},
+		{"ubd gt -> match", FilterGt, json.Number("3.14"), nil, []DataType{UnboundDecimal}, strp("3.15"), true},
+		{"ubd lte -> match", FilterLte, json.Number("100"), nil, []DataType{UnboundDecimal}, strp("99.5"), true},
+		{"ubd gte precise beyond 2^53", FilterGte, json.Number("9007199254740993"), nil, []DataType{UnboundDecimal}, strp("9007199254740993"), true},
 	}
 }
 
@@ -290,15 +275,30 @@ func TestEvalLeaf_Oracle(t *testing.T) {
 }
 
 func TestExpandLeaf_TypeMismatchError(t *testing.T) {
-	// Operand parses into no declared type → error (caller maps CONDITION_TYPE_MISMATCH).
-	if _, err := ExpandLeaf(FilterEq, "abc", nil, []DataType{Integer}); err == nil {
-		t.Fatalf("expected error for [INTEGER] eq \"abc\"")
+	// The operand has no type on the field → ErrOperandTypeMismatch (the
+	// caller maps it to CONDITION_TYPE_MISMATCH), with the detail.
+	_, err := ExpandLeaf(FilterEq, "abc", nil, []DataType{Integer})
+	var mismatch *OperandTypeMismatchError
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("[INTEGER] eq \"abc\" = %v, want an *OperandTypeMismatchError", err)
+	}
+	if mismatch.Op != FilterEq || mismatch.OperandKind != "string" || mismatch.Path != "" ||
+		len(mismatch.Declared) != 1 || mismatch.Declared[0] != Integer {
+		t.Errorf("detail = %+v, want op eq, kind string, no path, declared [INTEGER]", *mismatch)
+	}
+	if !strings.Contains(err.Error(), `"abc"`) || !strings.Contains(err.Error(), "INTEGER") {
+		t.Errorf("message %q names neither the quoted operand nor the declared type", err)
 	}
 	// LOCAL_DATE with a non-temporal operand.
-	if _, err := ExpandLeaf(FilterEq, "12.5", nil, []DataType{LocalDate}); err == nil {
-		t.Fatalf("expected error for [LOCAL_DATE] eq \"12.5\"")
+	if _, err := ExpandLeaf(FilterEq, "12.5", nil, []DataType{LocalDate}); !errors.Is(err, ErrOperandTypeMismatch) {
+		t.Fatalf("[LOCAL_DATE] eq \"12.5\" = %v, want ErrOperandTypeMismatch", err)
 	}
-	// STRING among the types → never an error (STRING parses anything).
+	// A range whose bounds have two kinds names both.
+	_, err = ExpandLeaf(FilterBetween, nil, []any{json.Number("1"), "2"}, []DataType{Integer, String})
+	if !errors.As(err, &mismatch) || mismatch.OperandKind != "number and string" {
+		t.Fatalf("[INTEGER, STRING] between 1 and \"2\" = %v, want a mismatch of kind %q", err, "number and string")
+	}
+	// STRING among the types → any string operand has a type.
 	if _, err := ExpandLeaf(FilterEq, "abc", nil, []DataType{Integer, String}); err != nil {
 		t.Fatalf("unexpected error when STRING present: %v", err)
 	}
@@ -314,12 +314,16 @@ func TestExpandLeaf_TypeMismatchError(t *testing.T) {
 func TestExpandLeaf_TypeMismatchError_BoundsOperandLength(t *testing.T) {
 	huge := strings.Repeat("a", 1<<20) // 1 MiB, mirrors the 10 MiB request-body cap's order of magnitude
 	_, err := ExpandLeaf(FilterEq, huge, nil, []DataType{Integer})
-	if err == nil {
-		t.Fatalf("expected error for [INTEGER] eq huge non-numeric operand")
+	if !errors.Is(err, ErrOperandTypeMismatch) {
+		t.Fatalf("[INTEGER] eq huge text operand = %v, want ErrOperandTypeMismatch", err)
 	}
 	msg := err.Error()
-	if len(msg) > maxEchoedOperandBytes+100 {
-		t.Fatalf("error message not bounded: got %d bytes, want <= ~%d", len(msg), maxEchoedOperandBytes+100)
+	// The message is as long for a 1 MiB operand as for one just past the
+	// cap: its length does not grow with the operand at all.
+	_, justPast := ExpandLeaf(FilterEq, huge[:maxEchoedOperandBytes+1], nil, []DataType{Integer})
+	if len(msg) != len(justPast.Error()) {
+		t.Fatalf("error message not bounded: %d bytes for a 1 MiB operand, %d for one of %d bytes",
+			len(msg), len(justPast.Error()), maxEchoedOperandBytes+1)
 	}
 	if !strings.Contains(msg, "...(truncated)") {
 		t.Fatalf("expected truncation marker in error message, got %q", msg)
@@ -334,7 +338,7 @@ func TestExpandLeaf_Void(t *testing.T) {
 	// Expansion no longer carries a distinct void flag — every bucket is
 	// simply empty, the same shape EvalLeaf treats as "no candidate" for the
 	// stored value's own type family (see Expansion's doc comment).
-	exp, err := ExpandLeaf(FilterEq, "12.5", nil, []DataType{Integer})
+	exp, err := ExpandLeaf(FilterEq, json.Number("12.5"), nil, []DataType{Integer})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -349,7 +353,7 @@ func TestExpandLeaf_Void(t *testing.T) {
 	// A negative operator (NE) over the identical no-candidate expansion
 	// follows polarity and matches — the unsatisfiable-comparison rule this
 	// package's TestEvalLeaf_UnsatisfiableComparisonFollowsPolarity pins.
-	expNe, err := ExpandLeaf(FilterNe, "12.5", nil, []DataType{Integer})
+	expNe, err := ExpandLeaf(FilterNe, json.Number("12.5"), nil, []DataType{Integer})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -360,28 +364,11 @@ func TestExpandLeaf_Void(t *testing.T) {
 
 func TestExpandLeaf_BetweenArity(t *testing.T) {
 	for _, op := range []FilterOp{FilterBetween, FilterBetweenInclusive} {
-		for _, vals := range [][]string{nil, {"1"}, {"1", "2", "3"}} {
-			if _, err := ExpandLeaf(op, "", vals, []DataType{Integer}); err == nil {
-				t.Errorf("expected arity error for %s with %d values", op, len(vals))
+		for _, vals := range [][]any{nil, {json.Number("1")}, {json.Number("1"), json.Number("2"), json.Number("3")}} {
+			if _, err := ExpandLeaf(op, nil, vals, []DataType{Integer}); !errors.Is(err, ErrBetweenBounds) {
+				t.Errorf("ExpandLeaf(%s with %d values) = %v, want ErrBetweenBounds", op, len(vals), err)
 			}
 		}
-	}
-}
-
-func TestExpandLeaf_TemporalDownscaleOpMutation(t *testing.T) {
-	// [YEAR] gte "2024-09-09": LocalDate seed downscaled to YEAR, imprecise →
-	// gte becomes gt, floored to 2024-01-01.
-	exp, err := ExpandLeaf(FilterGte, "2024-09-09", nil, []DataType{Year})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(exp.temporal) != 1 {
-		t.Fatalf("want 1 temporal sub-condition, got %d", len(exp.temporal))
-	}
-	sc := exp.temporal[0]
-	wantMs := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
-	if sc.Type != Year || sc.Op != FilterGt || sc.Millis != wantMs {
-		t.Errorf("got {Type:%v Op:%v Millis:%d}, want {YEAR gt %d}", sc.Type, sc.Op, sc.Millis, wantMs)
 	}
 }
 
@@ -591,23 +578,23 @@ func TestEvalLeaf_UnsatisfiableComparisonFollowsPolarity(t *testing.T) {
 	cases := []struct {
 		name     string
 		op       FilterOp
-		operand  string
+		operand  any
 		declared []DataType
 		stored   string
 		want     bool
 	}{
 		// Whole-expansion void: no declared type accepts the operand's value space.
-		{"eq int vs fractional", FilterEq, "12.5", []DataType{Integer}, `5`, false},
-		{"ne int vs fractional", FilterNe, "12.5", []DataType{Integer}, `5`, true},
+		{"eq int vs fractional", FilterEq, json.Number("12.5"), []DataType{Integer}, `5`, false},
+		{"ne int vs fractional", FilterNe, json.Number("12.5"), []DataType{Integer}, `5`, true},
 		// Polymorphic: String accepts "12.5", so the expansion is NOT void,
 		// but the numeric family still has no surviving sub-condition.
-		{"eq int|string vs fractional", FilterEq, "12.5", []DataType{Integer, String}, `5`, false},
-		{"ne int|string vs fractional", FilterNe, "12.5", []DataType{Integer, String}, `5`, true},
+		{"eq int|string vs fractional", FilterEq, json.Number("12.5"), []DataType{Integer, String}, `5`, false},
+		{"ne int|string vs fractional", FilterNe, json.Number("12.5"), []DataType{Integer, String}, `5`, true},
 		// Null and absent keep operator-semantics.md section 2: never match, negatives included.
-		{"ne over null", FilterNe, "12.5", []DataType{Integer}, `null`, false},
+		{"ne over null", FilterNe, json.Number("12.5"), []DataType{Integer}, `null`, false},
 		// A satisfiable comparison is untouched.
-		{"ne int vs integer operand", FilterNe, "13", []DataType{Integer}, `5`, true},
-		{"eq int vs integer operand", FilterEq, "5", []DataType{Integer}, `5`, true},
+		{"ne int vs integer operand", FilterNe, json.Number("13"), []DataType{Integer}, `5`, true},
+		{"eq int vs integer operand", FilterEq, json.Number("5"), []DataType{Integer}, `5`, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -619,20 +606,17 @@ func TestEvalLeaf_UnsatisfiableComparisonFollowsPolarity(t *testing.T) {
 	}
 }
 
-// TestEvalLeaf_UnreadableStoredValueFailsClosed pins
-// correctness-over-availability.md against Important-finding #1 from the
-// task-1 review: a stored value the engine CANNOT read (as opposed to one
-// whose type family has no sub-condition to try) must never be treated as
-// unsatisfiable-hence-polarity-flippable. It is a fail-closed non-match for
-// every operator, positive and negative — a value the engine cannot read
-// must never ride a negative operator into the result set as a substituted
-// "true".
+// A stored number ParseDecimal cannot read is a number no declared type
+// admits — ingestion reads stored numbers with the same function, so it
+// cannot have let one in. Should one be met all the same, it is a present
+// value of no type, and the kernel answers it as it answers every such value:
+// a non-match for a positive operator, a match for a negative one.
 //
 // 0.1e-99999999999 is syntactically a valid JSON number (gjson types it
 // gjson.Number without complaint), but its scale overflows what Decimal can
 // represent, so ParseDecimal(stored.Raw) fails inside evalCompare's Number
-// arm. That is a read failure, not "no candidate for the Number family".
-func TestEvalLeaf_UnreadableStoredValueFailsClosed(t *testing.T) {
+// arm.
+func TestEvalLeaf_UnreadableStoredNumberIsUntyped(t *testing.T) {
 	const unreadable = `0.1e-99999999999`
 
 	// Sanity: confirm the premise still holds — this value really is
@@ -647,16 +631,16 @@ func TestEvalLeaf_UnreadableStoredValueFailsClosed(t *testing.T) {
 	cases := []struct {
 		name string
 		op   FilterOp
+		want bool
 	}{
-		{"eq: positive operator, unreadable stored value -> non-match", FilterEq},
-		{"ne: negative operator, unreadable stored value -> non-match (NOT true)", FilterNe},
+		{"eq: positive operator over a value of no type -> non-match", FilterEq, false},
+		{"ne: negative operator over a value of no type -> match", FilterNe, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			exp, err := ExpandLeaf(c.op, "5", nil, []DataType{Integer})
+			exp, err := ExpandLeaf(c.op, json.Number("5"), nil, []DataType{Integer})
 			require.NoError(t, err)
-			got := EvalLeaf(exp, gjson.Parse(unreadable))
-			require.False(t, got, "an unreadable stored value must fail closed regardless of operator polarity")
+			require.Equal(t, c.want, EvalLeaf(exp, gjson.Parse(unreadable)))
 		})
 	}
 }
@@ -757,27 +741,27 @@ func TestExpandCompare_OperandTrailingZerosStripped(t *testing.T) {
 		name     string
 		declared []DataType
 		op       FilterOp
-		operand  string
+		operand  any
 		stored   string
 		want     bool
 	}{
 		// The integer family — the originally reported defect.
-		{"eq 5.0 finds a stored 5", []DataType{Integer}, FilterEq, "5.0", "5", true},
-		{"ne 5.0 does not match a stored 5", []DataType{Integer}, FilterNe, "5.0", "5", false},
-		{"eq 5 still finds a stored 5", []DataType{Integer}, FilterEq, "5", "5", true},
-		{"eq 12.5 still finds nothing on an integer leaf", []DataType{Integer}, FilterEq, "12.5", "12", false},
+		{"eq 5.0 finds a stored 5", []DataType{Integer}, FilterEq, json.Number("5.0"), "5", true},
+		{"ne 5.0 does not match a stored 5", []DataType{Integer}, FilterNe, json.Number("5.0"), "5", false},
+		{"eq 5 still finds a stored 5", []DataType{Integer}, FilterEq, json.Number("5"), "5", true},
+		{"eq 12.5 still finds nothing on an integer leaf", []DataType{Integer}, FilterEq, json.Number("12.5"), "12", false},
 
 		// The decimal family — the same defect, one function away.
-		{"eq 5.000000000000000000 finds a stored 5", []DataType{Double}, FilterEq, "5.000000000000000000", "5", true},
-		{"eq 10.500000000000000000 finds a stored 10.5", []DataType{Double}, FilterEq, "10.500000000000000000", "10.5", true},
-		{"ne 10.500000000000000000 does not match a stored 10.5", []DataType{Double}, FilterNe, "10.500000000000000000", "10.5", false},
+		{"eq 5.000000000000000000 finds a stored 5", []DataType{Double}, FilterEq, json.Number("5.000000000000000000"), "5", true},
+		{"eq 10.500000000000000000 finds a stored 10.5", []DataType{Double}, FilterEq, json.Number("10.500000000000000000"), "10.5", true},
+		{"ne 10.500000000000000000 does not match a stored 10.5", []DataType{Double}, FilterNe, json.Number("10.500000000000000000"), "10.5", false},
 
 		// Negative zero, which stripping also settles.
-		{"ne -0.0 does not match a stored 0", []DataType{Integer}, FilterNe, "-0.0", "0", false},
-		{"eq 0.000 finds a stored 0", []DataType{Integer}, FilterEq, "0.000", "0", true},
+		{"ne -0.0 does not match a stored 0", []DataType{Integer}, FilterNe, json.Number("-0.0"), "0", false},
+		{"eq 0.000 finds a stored 0", []DataType{Integer}, FilterEq, json.Number("0.000"), "0", true},
 
 		// A genuinely imprecise operand is still dropped.
-		{"eq on a 16-digit operand still finds nothing", []DataType{Double}, FilterEq, "1.234567890123456", "10.5", false},
+		{"eq on a 16-digit operand still finds nothing", []DataType{Double}, FilterEq, json.Number("1.234567890123456"), "10.5", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -797,7 +781,7 @@ func TestExpandCompare_OperandTrailingZerosStripped(t *testing.T) {
 func TestExpandCompare_StripDoesNotDisturbOrderingOps(t *testing.T) {
 	cases := []struct {
 		op      FilterOp
-		operand string
+		operand json.Number
 		stored  string
 		want    bool
 	}{
@@ -827,16 +811,16 @@ func TestEvalCompare_StoredValueJudgedByAdmission(t *testing.T) {
 		name     string
 		declared []DataType
 		op       FilterOp
-		operand  string
+		operand  any
 		stored   string
 		want     bool
 	}{
-		{"double leaf holds a whole past 2^31", []DataType{Double}, FilterEq, "2147483648", "2147483648", true},
-		{"double leaf, ordering op", []DataType{Double}, FilterGt, "2147483647", "2147483648", true},
+		{"double leaf holds a whole past 2^31", []DataType{Double}, FilterEq, json.Number("2147483648"), "2147483648", true},
+		{"double leaf, ordering op", []DataType{Double}, FilterGt, json.Number("2147483647"), "2147483648", true},
 		{"big decimal leaf, high scale", []DataType{BigDecimal}, FilterEq,
-			"1.23456789012345678901234567890", "1.23456789012345678901234567890", true},
-		{"out-of-range operand NotNull residual", []DataType{Double}, FilterLt, "1e300", "2147483648", true},
-		{"a value the type does not admit is still not matched", []DataType{Integer}, FilterEq, "5", "2147483648", false},
+			json.Number("1.23456789012345678901234567890"), "1.23456789012345678901234567890", true},
+		{"out-of-range operand NotNull residual", []DataType{Double}, FilterLt, json.Number("1e300"), "2147483648", true},
+		{"a value the type does not admit is still not matched", []DataType{Integer}, FilterEq, json.Number("5"), "2147483648", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -852,7 +836,7 @@ func TestEvalCompare_StoredValueJudgedByAdmission(t *testing.T) {
 }
 
 func TestEvalBetween_StoredValueJudgedByAdmission(t *testing.T) {
-	exp, err := ExpandLeaf(FilterBetweenInclusive, "", []string{"2147483647", "2147483649"}, []DataType{Double})
+	exp, err := ExpandLeaf(FilterBetweenInclusive, nil, []any{json.Number("2147483647"), json.Number("2147483649")}, []DataType{Double})
 	if err != nil {
 		t.Fatalf("ExpandLeaf: %v", err)
 	}

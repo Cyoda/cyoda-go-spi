@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -13,19 +14,18 @@ import (
 
 // eval_leaf.go is the type-directed leaf-comparison kernel: the single
 // authoritative comparator for a search leaf against a stored JSON value. It
-// assembles the numeric-bucket expansion (numeric_bucket.go), the temporal
-// resolution graph (temporal_subtype.go / temporal.go) and the per-type operand
-// parser (parse_typed.go) into one place, faithfully following the Cloud
-// polymorphic search semantics (entity-search.md §6, §5) while making the
-// deliberate cyoda-go divergences the design calls for.
+// decides which operands a field admits and which stored values a leaf
+// compares, assembling the numeric-bucket expansion (numeric_bucket.go), the
+// temporal parsing (temporal_subtype.go / temporal.go) and the typing of a
+// string (parse_typed.go) into one place.
 //
 // Two entry points:
 //
-//   - ExpandLeaf parses the operand once against the field's declared type set
-//     and produces an Expansion — the typed sub-conditions (numeric / temporal /
-//     other branches) — or an error. This is the once-per-query work, and
-//     prepared_filter.go is what makes that true: Prepare calls it once per
-//     leaf and Match never calls it at all.
+//   - ExpandLeaf admits the operand once against the field's declared type set
+//     and produces an Expansion — the operand's typed sub-conditions — or an
+//     error. This is the once-per-query work, and prepared_filter.go is what
+//     makes that true: Prepare calls it once per leaf and Match never calls it
+//     at all.
 //   - EvalLeaf classifies a single stored gjson.Result and decides match/no-match
 //     against a pre-built Expansion. This is the per-row work.
 //
@@ -33,21 +33,23 @@ import (
 // and it is why operand parsing, type bucketing and regex compilation ran once
 // per candidate entity instead of once per query.
 //
-// Divergences from Cloud, all intentional (see the brief and entity-search.md
-// §9/§10):
-//   - Null/absent uniformity: an absent-or-JSON-null stored leaf is a non-match
-//     for EVERY binary op including the negatives (NE, INE, INOT_*). Negatives
-//     are null-guarded to non-match, not implemented as !positive.
-//   - BETWEEN uses precise same-type bounds (no double-widening quirk) and is
-//     EXCLUSIVE (an inclusive variant is a trivial later addition — see
-//     evalBetween).
-//   - String ops act only on a textual stored value; a string op never
-//     stringifies the stored value, so a string op against a non-textual
-//     (numeric/boolean) stored slot has no candidate to test — it follows
-//     operator polarity (see isNegativeOp), not an unconditional non-match.
-//   - BETWEEN_INCLUSIVE is BETWEEN's inclusive twin (lo <= v <= hi vs lo < v <
-//     hi); it shares BETWEEN's expansion/bucketing exactly and differs only in
-//     the final bound comparison (see rangeMatch in evalBetween).
+// The rule, in one place:
+//
+//   - Admission. A JSON number operand has every declared numeric type, a
+//     boolean has Boolean, and a string has its [StringTypeOf] type. No value
+//     is converted between JSON types. An operand with no type on the field,
+//     or one whose operator applies to none of its types, is refused with
+//     [ErrOperandTypeMismatch].
+//   - Operators. Equality applies to every type; ordering and ranges to
+//     numbers, String and each date and time type; the text operators to a
+//     string operand on a field that declares String.
+//   - Matching. A positive operator compares the operand only with stored
+//     values of the operand's type. A present value of any other type, or one
+//     the field's declared types do not type, is a non-match for a positive
+//     operator and a match for a negative one. A null or absent value matches
+//     no binary operator, positive or negative.
+//   - BETWEEN is EXCLUSIVE and BETWEEN_INCLUSIVE its inclusive twin: they share
+//     every step and differ only in the final bound comparison (rangeMatch).
 
 // expKind discriminates the operator families an Expansion can hold.
 type expKind int
@@ -59,46 +61,60 @@ const (
 	kindBetween                 // BETWEEN / BETWEEN_INCLUSIVE
 )
 
-// otherCond is one same-type sub-condition for a non-numeric, non-temporal
-// declared type (String / Character / Boolean / UUID). val is the operand
-// already parsed to that type by ParseStringOrNull.
+// operandFamily is the JSON kind an admitted operand has, and so the one kind
+// of stored value its leaf compares with.
+type operandFamily int
+
+const (
+	familyNone    operandFamily = iota // IS_NULL / NOT_NULL: no operand
+	familyNumber                       // compares stored JSON numbers
+	familyBoolean                      // compares stored booleans
+	familyString                       // compares stored strings of operandType
+)
+
+// otherCond is the operand of a String, Boolean or UUID comparison, parsed to
+// that type: a string, a bool or a uuid.UUID.
 type otherCond struct {
 	typ DataType
 	val any
 }
 
-// tempRange is one resolved temporal BETWEEN sub-condition: floored lo/hi
-// epoch-millis for a single declared subtype. typ is that subtype — the stored
-// value is matched against this range only when its own natural subtype equals
-// typ (temporal subtypes are exact-match slots, not a widening lattice).
+// tempRange is one temporal BETWEEN: epoch-millis lo/hi for the type the two
+// bounds have. A stored value takes part only when its own type on the field
+// is that type.
 type tempRange struct {
 	typ    DataType
 	lo, hi int64
 }
 
-// Expansion is the once-per-query parse+bucket result of a single leaf. It is
+// Expansion is the once-per-query admission result of a single leaf. It is
 // opaque to callers — build it with ExpandLeaf and pass it to EvalLeaf.
 //
-// A kindCompare expansion can have every numeric/temporal/other bucket empty
-// (>=1 declared type accepted the operand, but every sub-condition it produced
-// was then dropped — e.g. EQUALS against an imprecise value). That is not a
-// distinct "void" case: at eval time the stored value's own type family
-// simply has no candidate sub-condition, exactly like a declared type that
-// never accepted the operand in the first place. EvalLeaf answers such an
-// unsatisfiable comparison by operator polarity (isNegativeOp) — false for a
-// positive operator, true for a negative one — not with an unconditional
-// non-match; see evalCompare's hadCandidate contract.
+// It holds the conditions of one family only: the operand's. A kindCompare
+// expansion of a number operand can have no numeric sub-condition at all
+// (EQUALS against an imprecise value, e.g. 7.5 on INTEGER). EvalLeaf then
+// answers every stored number by operator polarity (isNegativeOp) — false for
+// a positive operator, true for a negative one — as it answers a present
+// value of another type.
 type Expansion struct {
 	kind expKind
 	op   FilterOp
 
-	// kindCompare branches (OR across families; only the family matching the
-	// stored value's own JSON kind participates).
+	// family is the operand's JSON kind; operandType its type on the field:
+	// the declared numeric type for a number, Boolean, or the string's
+	// [StringTypeOf] type. A text operator's operand is String.
+	family      operandFamily
+	operandType DataType
+	// declared types a stored string at Match time, by the rule that typed
+	// the operand. A copy: the caller's slice is not retained.
+	declared []DataType
+
+	// kindCompare: the conditions of the operand's family.
 	numeric  []NumericSubCondition
 	temporal []TemporalSubCondition
 	others   []otherCond
 
-	// kindBetween precise bounds.
+	// kindBetween precise bounds, of the operand's family.
 	numTypes   []DataType
 	numLo      Decimal
 	numHi      Decimal
@@ -118,13 +134,12 @@ type Expansion struct {
 // row. Production code never reassigns it.
 var compileRegex = regexp.Compile
 
-// maxEchoedOperandBytes bounds how much of a leaf's operand this file's error
-// paths repeat back to the caller. Search request bodies are capped far
-// larger than this (10 MiB), so echoing the operand verbatim would let a
-// single oversized-but-otherwise-ordinary request (e.g. a field with no
-// declared type — the documented 400 INVALID_CONDITION case, not a
-// boundary/backend inconsistency) blow the error up to request size, and
-// prepared_filter.go wraps this same operand a second time on top of it.
+// maxEchoedOperandBytes bounds how much of a leaf's operand an error repeats
+// back to the caller. Search request bodies are capped far larger than this
+// (10 MiB), so echoing the operand verbatim would let a single
+// oversized-but-otherwise-ordinary request (an operand that fits no declared
+// type — the documented 400 CONDITION_TYPE_MISMATCH case, not a
+// boundary/backend inconsistency) blow the error up to request size.
 // internal/common's error path then logs that string again as "cause" at
 // WARN, so an unbounded echo turns a client-triggerable, entirely ordinary
 // rejection into tens of megabytes of log per request. Mirrors
@@ -143,26 +158,29 @@ func truncateOperand(s string) string {
 	return s[:maxEchoedOperandBytes] + "...(truncated)"
 }
 
-// ExpandLeaf parses operand (or, for range ops, the two bounds in values)
+// ExpandLeaf admits operand (or, for range ops, the two bounds in values)
 // against the field's declared type set and returns the typed Expansion.
 //
+// The operand is the raw [Filter.Value]: a string, a json.Number, a bool, or
+// a Go integer or float, which is a number. Its JSON kind is part of it: the
+// string "7" is text and the number 7 is a number.
+//
 // Input contract:
-//   - Unary ops (IS_NULL / NOT_NULL): operand and values are ignored.
-//   - Binary ops (the six comparables, all string ops): operand is the single
-//     value; values is ignored.
+//   - Unary ops (IS_NULL / NOT_NULL): operand, values and declared are
+//     ignored; the leaf is always admitted.
+//   - Binary ops (the six comparables, all text operators): operand is the
+//     single value; values is ignored.
 //   - Range ops (BETWEEN / BETWEEN_INCLUSIVE): values must hold exactly the two
 //     bounds; operand is ignored.
 //
-// Errors (the caller maps to INVALID_CONDITION / CONDITION_TYPE_MISMATCH):
-//   - a range op whose values is not exactly length 2 → arity error;
-//   - a compare op whose operand parses into NO declared type → type-mismatch.
-//
-// The string inputs cannot express a shape error: a missing or null operand
-// arrives as "", the same as an empty-string operand, and an object or array
-// as its printed form. ExpandLeaf therefore cannot refuse them, and a caller
-// must check the raw operand with [ValidateOperand] before stringifying it.
-// [Prepare] and [ConditionToFilter] do; a caller that calls ExpandLeaf
-// directly owns that check.
+// Errors:
+//   - an operand [ValidateOperand] refuses (a missing operand, an object, an
+//     array outside a range, a range that is not two scalars), wrapping
+//     [ErrInvalidOperand]; so is a number that is not a finite decimal;
+//   - an operand that has no type on the field, or whose operator applies to
+//     none of its types, as an *[OperandTypeMismatchError] matching
+//     [ErrOperandTypeMismatch]. Its Path is empty: ExpandLeaf does not know
+//     the path, and [Prepare] fills it in.
 //
 // Kernel contract on declared: the caller is expected to pass AT MOST ONE
 // numeric DataType in declared — cyoda-go's TypeSet collapses the numeric
@@ -174,7 +192,7 @@ func truncateOperand(s string) string {
 // uncollapsed caller might expect, because admission (AdmitsNumeric) judges
 // each declared type independently rather than picking one canonical
 // bucket for the value.
-func ExpandLeaf(op FilterOp, operand string, values []string, declared []DataType) (Expansion, error) {
+func ExpandLeaf(op FilterOp, operand any, values []any, declared []DataType) (Expansion, error) {
 	kind, ok := leafKindOf(op)
 	if !ok {
 		return Expansion{}, fmt.Errorf("ExpandLeaf: %w", unsupportedLeafOperatorError(op))
@@ -183,38 +201,19 @@ func ExpandLeaf(op FilterOp, operand string, values []string, declared []DataTyp
 	case kindUnary:
 		return Expansion{kind: kindUnary, op: op}, nil
 
-	case kindStringOp:
-		e := Expansion{kind: kindStringOp, op: op, strOperand: operand}
-		// Swallowed deliberately: ExpandLeaf's own per-row contract is
-		// unchanged by prepared_filter.go's Prepare — a pattern operand that
-		// will not compile still yields a leaf whose Expansion never matches
-		// (nil strMatch here), for callers outside this package that invoke
-		// ExpandLeaf directly and still want that leaf built rather than an
-		// error.
-		//
-		// Prepare is not one of those callers: it rejects such a leaf
-		// (ErrUnevaluableLeaf). It gets there by checking
-		// exp.strMatch == nil AFTER this call returns, not by asking
-		// ValidateLeafPattern FIRST — asking first would run compileLeafPattern
-		// twice per leaf (once in ValidateLeafPattern, once here) and break
-		// the once-per-query compile guarantee
-		// (TestPrepare_CompilesRegexExactlyOncePerQuery /
-		// TestPrepare_TokenisesLikeExactlyOncePerQuery). That after-the-fact
-		// check is sound because TestValidatorAgreesWithKernel pins that
-		// compileLeafPattern erroring is exactly when strMatch ends up nil —
-		// Prepare's post-hoc check cannot silently miss a case
-		// ValidateLeafPattern would have caught.
-		if m, err := compileLeafPattern(op, operand); err == nil {
-			e.strMatch = m
-		}
-		return e, nil
-
 	case kindBetween:
-		return expandBetween(op, values, declared)
-
-	default: // kindCompare
-		return expandCompare(op, operand, declared)
+		if err := ValidateOperand(op, values); err != nil {
+			return Expansion{}, fmt.Errorf("ExpandLeaf: %w", err)
+		}
+		return expandBetween(op, values[0], values[1], declared)
 	}
+	if err := ValidateOperand(op, operand); err != nil {
+		return Expansion{}, fmt.Errorf("ExpandLeaf: %w", err)
+	}
+	if kind == kindStringOp {
+		return expandStringOp(op, operand, declared)
+	}
+	return expandCompare(op, operand, declared)
 }
 
 // leafKindOf is the one definition of the leaf operator set: it reports the
@@ -244,137 +243,175 @@ func unsupportedLeafOperatorError(op FilterOp) error {
 	return fmt.Errorf("unsupported leaf operator %q", op)
 }
 
-// bucketDeclared splits a declared type set into numeric / temporal / other.
-func bucketDeclared(declared []DataType) (numeric, temporal, other []DataType) {
+// operandMismatch is the refusal of an operand that has no type on the field,
+// or whose operator applies to none of its types. operand is a range's
+// []any{lo, hi} pair for a range operator.
+func operandMismatch(op FilterOp, operand any, declared []DataType) error {
+	kind := operandKindOf(operand)
+	if pair, ok := operand.([]any); ok {
+		kind = operandKindOf(pair[0])
+		if hi := operandKindOf(pair[1]); hi != kind {
+			kind += " and " + hi
+		}
+	}
+	return &OperandTypeMismatchError{
+		Op: op, OperandKind: kind, Operand: operandText(operand), Declared: slices.Clone(declared),
+	}
+}
+
+// numericOf returns the numeric types of declared.
+func numericOf(declared []DataType) []DataType {
+	var out []DataType
 	for _, t := range declared {
-		switch {
-		case IsNumeric(t):
-			numeric = append(numeric, t)
-		case isTemporalSubtype(t):
-			temporal = append(temporal, t)
-		default:
-			other = append(other, t)
+		if IsNumeric(t) {
+			out = append(out, t)
 		}
 	}
-	return
+	return out
 }
 
-// expandCompare handles the six comparable operators: numeric-bucket expansion,
-// temporal resolution, and per-type direct parse, unioned as OR branches.
-func expandCompare(op FilterOp, operand string, declared []DataType) (Expansion, error) {
-	numericDeclared, temporalDeclared, otherDeclared := bucketDeclared(declared)
-	e := Expansion{kind: kindCompare, op: op}
-	engaged := false
-
-	if len(numericDeclared) > 0 {
-		if dec, err := ParseDecimal(operand); err == nil {
-			engaged = true // the operand IS a number → the numeric family is applicable
-			// One literal, one meaning. Ingestion classifies by value, after
-			// stripping trailing zeros; the operand must be read the same way
-			// or "5.0" and "5" denote different things on the two sides.
-			// Stripping here rather than inside foldToInt covers both
-			// families: the decimal bucket computes precision on the operand
-			// too, so "5.000000000000000000" would otherwise be judged
-			// imprecise and have its EQUALS branch dropped.
-			e.numeric = ExpandNumericOperand(dec.StripTrailingZeros(), numericDeclared, op)
-		}
-	}
-
-	if len(temporalDeclared) > 0 {
-		if _, ok := parseNatural(operand); ok {
-			engaged = true // the operand IS a temporal → the temporal family is applicable
-			e.temporal = ExpandTemporalOperand(operand, temporalDeclared, op)
-		}
-	}
-
-	for _, t := range otherDeclared {
-		if v, ok := ParseStringOrNull(operand, t); ok {
-			engaged = true
-			e.others = append(e.others, otherCond{typ: t, val: v})
-		}
-	}
-
-	if !engaged {
-		return Expansion{}, fmt.Errorf("ExpandLeaf: operand %q parses into no declared type", truncateOperand(operand))
-	}
-	// A declared type may have accepted the operand yet dropped every
-	// sub-condition it produced (e.g. EQUALS against an imprecise value) —
-	// e.numeric/e.temporal/e.others are then all empty, same as a type that
-	// never accepted the operand. That is not a distinct case to construct
-	// here: evalCompare/EvalLeaf already treat an empty family as "no
-	// candidate" and answer by operator polarity (see Expansion's doc).
-	return e, nil
+// isOrderable reports whether the ordering operators and ranges apply to t:
+// numbers, String and each date and time type.
+func isOrderable(t DataType) bool {
+	return IsNumeric(t) || t == String || isTemporalSubtype(t)
 }
 
-// expandBetween builds a precise range expansion for BETWEEN and
-// BETWEEN_INCLUSIVE alike — op only decides the bound inclusivity applied at
-// eval time (evalBetween); the bucketing/parsing here is identical for both.
-// Numeric bounds are compared with Decimal (no rounding, no double-widening);
-// temporal bounds are resolved per declared subtype to floored epoch-millis; a
-// declared String type enables lexicographic bounds.
-func expandBetween(op FilterOp, values []string, declared []DataType) (Expansion, error) {
-	if len(values) != 2 {
-		return Expansion{}, fmt.Errorf("ExpandLeaf: range operator %q requires exactly 2 bounds, got %d", op, len(values))
-	}
-	numericDeclared, temporalDeclared, otherDeclared := bucketDeclared(declared)
-	e := Expansion{kind: kindBetween, op: op}
-	engaged := false
+// isEqualityOp reports whether op is EQUALS or NOT_EQUAL, the comparison
+// operators that apply to every type.
+func isEqualityOp(op FilterOp) bool {
+	return op == FilterEq || op == FilterNe
+}
 
-	if len(numericDeclared) > 0 {
-		lo, errLo := ParseDecimal(values[0])
-		hi, errHi := ParseDecimal(values[1])
-		if errLo == nil && errHi == nil {
-			engaged = true
-			e.numOK = true
-			e.numLo, e.numHi = lo, hi
-			e.numTypes = numericDeclared
-		}
+// expandStringOp admits a text operator: its operand is a fragment or a
+// pattern, any JSON string, on a field that declares String.
+func expandStringOp(op FilterOp, operand any, declared []DataType) (Expansion, error) {
+	s, ok := operand.(string)
+	if !ok || !slices.Contains(declared, String) {
+		return Expansion{}, operandMismatch(op, operand, declared)
 	}
-
-	if len(temporalDeclared) > 0 {
-		_, okLo := parseNatural(values[0])
-		_, okHi := parseNatural(values[1])
-		if okLo && okHi {
-			for _, t := range temporalDeclared {
-				loMs, ok1 := resolveTemporalMillis(values[0], t)
-				hiMs, ok2 := resolveTemporalMillis(values[1], t)
-				if ok1 && ok2 {
-					engaged = true
-					e.tempRanges = append(e.tempRanges, tempRange{typ: t, lo: loMs, hi: hiMs})
-				}
-			}
-		}
+	e := Expansion{
+		kind: kindStringOp, op: op,
+		family: familyString, operandType: String, declared: slices.Clone(declared),
+		strOperand: s,
 	}
-
-	for _, t := range otherDeclared {
-		if t == String {
-			engaged = true
-			e.strBetween = true
-			e.strLo, e.strHi = values[0], values[1]
-		}
-	}
-
-	if !engaged {
-		return Expansion{}, fmt.Errorf("ExpandLeaf: range bounds parse into no declared type")
+	// Swallowed deliberately: a pattern operand that will not compile still
+	// yields a leaf whose Expansion never matches (nil strMatch here), for
+	// callers outside this package that invoke ExpandLeaf directly and still
+	// want that leaf built rather than an error.
+	//
+	// Prepare is not one of those callers: it rejects such a leaf
+	// (ErrUnevaluableLeaf). It gets there by checking exp.strMatch == nil
+	// AFTER this call returns, not by asking ValidateLeafPattern FIRST —
+	// asking first would run compileLeafPattern twice per leaf and break the
+	// once-per-query compile guarantee
+	// (TestPrepare_CompilesRegexExactlyOncePerQuery /
+	// TestPrepare_TokenisesLikeExactlyOncePerQuery). That after-the-fact
+	// check is sound because TestValidatorAgreesWithKernel pins that
+	// compileLeafPattern erroring is exactly when strMatch ends up nil.
+	if m, err := compileLeafPattern(op, s); err == nil {
+		e.strMatch = m
 	}
 	return e, nil
 }
 
-// resolveTemporalMillis floors operand to subtype t and returns its epoch-millis.
-// It uses a comparing op (GT) purely so an imprecise downscale is never dropped
-// (drops only happen for EQUALS); the returned millis is op-independent.
-func resolveTemporalMillis(operand string, t DataType) (int64, bool) {
-	src, ok := parseNatural(operand)
-	if !ok {
-		return 0, false
+// expandCompare admits one of the six comparable operators and builds the
+// conditions of the operand's family.
+func expandCompare(op FilterOp, operand any, declared []DataType) (Expansion, error) {
+	e := Expansion{kind: kindCompare, op: op, declared: slices.Clone(declared)}
+	switch v := operand.(type) {
+	case bool:
+		if !slices.Contains(declared, Boolean) || !isEqualityOp(op) {
+			return Expansion{}, operandMismatch(op, operand, declared)
+		}
+		e.family, e.operandType = familyBoolean, Boolean
+		e.others = []otherCond{{typ: Boolean, val: v}}
+		return e, nil
+
+	case string:
+		ts, ok := stringTypeOf(v, declared)
+		if !ok || (!isEqualityOp(op) && !isOrderable(ts.typ)) {
+			return Expansion{}, operandMismatch(op, operand, declared)
+		}
+		e.family, e.operandType = familyString, ts.typ
+		switch ts.typ {
+		case String:
+			e.others = []otherCond{{typ: String, val: v}}
+		case UUIDType:
+			e.others = []otherCond{{typ: UUIDType, val: ts.id}}
+		default: // a date or time type
+			e.temporal = []TemporalSubCondition{{Type: ts.typ, Millis: ts.temporal.Millis(), Op: op}}
+		}
+		return e, nil
 	}
-	if src.Type == t {
-		return src.Millis(), true
+
+	// A number. ValidateOperand has admitted operand, so it is one.
+	numeric := numericOf(declared)
+	if len(numeric) == 0 {
+		return Expansion{}, operandMismatch(op, operand, declared)
 	}
-	if cond, ok := convertTemporal(src.Type, t, src, FilterGt); ok {
-		return cond.Millis, true
+	dec, err := operandDecimal(operand)
+	if err != nil {
+		return Expansion{}, fmt.Errorf("ExpandLeaf: %w", err)
 	}
-	return 0, false
+	e.family, e.operandType = familyNumber, numeric[0]
+	// One literal, one meaning. Ingestion classifies by value, after
+	// stripping trailing zeros; the operand must be read the same way or
+	// "5.0" and "5" denote different things on the two sides. Stripping here
+	// rather than inside foldToInt covers both families: the decimal bucket
+	// computes precision on the operand too, so "5.000000000000000000" would
+	// otherwise be judged imprecise and have its EQUALS branch dropped.
+	e.numeric = ExpandNumericOperand(dec.StripTrailingZeros(), numeric, op)
+	return e, nil
+}
+
+// expandBetween admits a range for BETWEEN and BETWEEN_INCLUSIVE alike — op
+// only decides the bound inclusivity applied at eval time (evalBetween). Both
+// bounds have one type on the field, one an ordering applies to. Numeric
+// bounds are compared with Decimal (no rounding, no double-widening); date and
+// time bounds as epoch-millis of their type; String bounds by bytes.
+func expandBetween(op FilterOp, lo, hi any, declared []DataType) (Expansion, error) {
+	mismatch := func() (Expansion, error) {
+		return Expansion{}, operandMismatch(op, []any{lo, hi}, declared)
+	}
+	e := Expansion{kind: kindBetween, op: op, declared: slices.Clone(declared)}
+	loKind, hiKind := operandKindOf(lo), operandKindOf(hi)
+	if loKind != hiKind {
+		return mismatch()
+	}
+	switch loKind {
+	case operandKindNumber:
+		numeric := numericOf(declared)
+		if len(numeric) == 0 {
+			return mismatch()
+		}
+		loDec, err := operandDecimal(lo)
+		if err != nil {
+			return Expansion{}, fmt.Errorf("ExpandLeaf: %w", err)
+		}
+		hiDec, err := operandDecimal(hi)
+		if err != nil {
+			return Expansion{}, fmt.Errorf("ExpandLeaf: %w", err)
+		}
+		e.family, e.operandType = familyNumber, numeric[0]
+		e.numOK, e.numLo, e.numHi, e.numTypes = true, loDec, hiDec, numeric
+		return e, nil
+
+	case operandKindString:
+		loTS, loOK := stringTypeOf(lo.(string), declared)
+		hiTS, hiOK := stringTypeOf(hi.(string), declared)
+		if !loOK || !hiOK || loTS.typ != hiTS.typ || !isOrderable(loTS.typ) {
+			return mismatch()
+		}
+		e.family, e.operandType = familyString, loTS.typ
+		if loTS.typ == String {
+			e.strBetween, e.strLo, e.strHi = true, lo.(string), hi.(string)
+		} else {
+			e.tempRanges = []tempRange{{typ: loTS.typ, lo: loTS.temporal.Millis(), hi: hiTS.temporal.Millis()}}
+		}
+		return e, nil
+	}
+	// Two booleans: no ordering applies to them.
+	return mismatch()
 }
 
 // EvalLeaf reports whether stored satisfies the pre-built leaf Expansion.
@@ -401,33 +438,35 @@ func EvalLeaf(exp Expansion, stored gjson.Result) bool {
 
 	switch exp.kind {
 	case kindStringOp:
+		// A text operator compares stored strings of type String only. A
+		// stored number, boolean, date or time — any present value of
+		// another type — has no candidate: it follows operator polarity.
 		if stored.Type != gjson.String {
-			// A string op has no candidate against a non-textual stored slot:
-			// it never stringifies the stored value, so there is nothing to
-			// test. Follow operator polarity rather than answering false
-			// unconditionally.
 			return isNegativeOp(exp.op)
 		}
-		return evalStringOp(exp, stored.String())
+		s := stored.String()
+		if ts, ok := stringTypeOf(s, exp.declared); !ok || ts.typ != String {
+			return isNegativeOp(exp.op)
+		}
+		return evalStringOp(exp, s)
 	case kindCompare:
 		matched, hadCandidate := exp.evalCompare(stored)
-		if matched {
-			return true
-		}
 		if !hadCandidate {
 			return isNegativeOp(exp.op)
 		}
-		return false
+		return matched
 	case kindBetween:
 		return exp.evalBetween(stored)
 	}
 	return false
 }
 
-// isNegativeOp reports whether op asserts the ABSENCE of a relation. When no
-// sub-condition survives for the stored value's own type family, the comparison
-// is unsatisfiable for that value: a positive operator is false and a negative
-// one is true. Null and absent are handled earlier and never reach here.
+// isNegativeOp reports whether op asserts the ABSENCE of a relation. When the
+// stored value has no sub-condition to compare with — a present value of
+// another type than the operand's, or one the declared types do not type —
+// the comparison is unsatisfiable for that value: a positive operator is
+// false and a negative one is true. Null and absent are handled earlier and
+// never reach here.
 func isNegativeOp(op FilterOp) bool {
 	switch op {
 	case FilterNe, FilterINe,
@@ -439,35 +478,26 @@ func isNegativeOp(op FilterOp) bool {
 	return false
 }
 
-// evalCompare runs the OR-over-branches comparison. Only the branch family that
-// matches the stored value's own JSON kind participates, which is exactly the
-// Cloud "a branch whose type-slot is absent is harmlessly false" behaviour.
+// evalCompare compares stored with the operand's conditions. Only a stored
+// value of the operand's family and type takes part.
 //
-// The second return, hadCandidate, reports whether the comparison for the
-// stored value's own type family is DECIDED — either a sub-condition was
-// actually tried (matched or not), or the value could not be read at all and
-// the family fails closed. EvalLeaf treats hadCandidate=false as the one case
-// still open to interpretation: no sub-condition even existed to try for that
-// family, so the answer follows operator polarity (isNegativeOp) rather than
-// defaulting to false. hadCandidate=true always means the answer above
-// (matched) is final and polarity plays no further part — that is what makes
-// "value unreadable" and "sub-condition tried and failed" the same outcome:
-// both report hadCandidate=true, matched=false, and EvalLeaf then answers
-// false for every operator, negatives included. Per
-// correctness-over-availability.md: a value the engine cannot read is a
-// fail-closed non-match, never a substituted answer that a negative operator
-// could flip to a match.
+// The second return, hadCandidate, reports whether a sub-condition was tried
+// for the stored value. hadCandidate=false — a value of another type, one the
+// declared types do not admit, or a number with no surviving sub-condition —
+// leaves the answer to operator polarity (isNegativeOp). hadCandidate=true
+// means matched is final.
 func (e Expansion) evalCompare(stored gjson.Result) (matched bool, hadCandidate bool) {
 	switch stored.Type {
 	case gjson.Number:
+		if e.family != familyNumber {
+			return false, false
+		}
+		// A number ParseDecimal cannot read is a number no declared type
+		// admits (admission reads stored numbers with the same function), so
+		// it is a present value of no type: hadCandidate stays false.
 		dec, err := ParseDecimal(stored.Raw)
 		if err != nil {
-			// The value could not be read (e.g. an exponent Decimal cannot
-			// represent) — NOT "no sub-condition existed to try". Fail closed
-			// for every operator: hadCandidate=true pins the answer to
-			// matched=false regardless of polarity, so a negative operator
-			// never rides an unreadable value into the result set.
-			return false, true
+			return false, false
 		}
 		for _, sc := range e.numeric {
 			// Judge the stored value against what the declared type admits,
@@ -491,74 +521,38 @@ func (e Expansion) evalCompare(stored gjson.Result) (matched bool, hadCandidate 
 		return false, hadCandidate
 
 	case gjson.String:
+		if e.family != familyString {
+			return false, false
+		}
 		s := stored.String()
+		ts, ok := stringTypeOf(s, e.declared)
+		if !ok || ts.typ != e.operandType {
+			return false, false
+		}
 		if len(e.temporal) > 0 {
-			// Stored-side type-slot discipline: classify the stored ISO string to
-			// its own natural subtype S (floored to epoch-millis), then compare it
-			// only against the sub-condition declared for S. A coarse stored value
-			// (LocalDate, Year, …) is offset-less and ParseTemporalMillis cannot
-			// read it; and matching a ZonedDateTime instant against a YEAR branch
-			// would be a spurious cross-subtype hit. Both are avoided by the
-			// exact-subtype gate (temporal subtypes are not in the numeric widening
-			// lattice, so this is equality, not IsAssignableTo).
-			if src, ok := parseNatural(s); ok {
-				storedMs := src.Millis()
-				for _, tc := range e.temporal {
-					if tc.Type != src.Type {
-						continue
-					}
-					hadCandidate = true
-					if CompareTemporal(tc.Op, storedMs, true, tc.Millis, true) {
-						return true, true
-					}
-				}
-			}
+			tc := e.temporal[0]
+			return CompareTemporal(tc.Op, ts.temporal.Millis(), true, tc.Millis, true), true
 		}
-		for _, oc := range e.others {
-			switch oc.typ {
-			case String:
-				hadCandidate = true
-				if cmpResult(strings.Compare(s, oc.val.(string)), e.op) {
-					return true, true
-				}
-			case Character:
-				rs := []rune(s)
-				if len(rs) == 1 {
-					hadCandidate = true
-					if cmpResult(compareRune(rs[0], oc.val.(rune)), e.op) {
-						return true, true
-					}
-				}
-			case UUIDType, TimeUUIDType:
-				if id, err := uuid.Parse(s); err == nil {
-					hadCandidate = true
-					if eqNeResult(id == oc.val.(uuid.UUID), e.op) {
-						return true, true
-					}
-				}
-			}
+		oc := e.others[0]
+		if oc.typ == UUIDType {
+			return eqNeResult(ts.id == oc.val.(uuid.UUID), e.op), true
 		}
-		return false, hadCandidate
+		return cmpResult(strings.Compare(s, oc.val.(string)), e.op), true
 
 	case gjson.True, gjson.False:
-		b := stored.Bool()
-		for _, oc := range e.others {
-			if oc.typ == Boolean {
-				hadCandidate = true
-				if eqNeResult(b == oc.val.(bool), e.op) {
-					return true, true
-				}
-			}
+		if e.family != familyBoolean {
+			return false, false
 		}
-		return false, hadCandidate
+		return eqNeResult(stored.Bool() == e.others[0].val.(bool), e.op), true
 	}
 	return false, false
 }
 
 // evalBetween applies the precise range test, EXCLUSIVE for BETWEEN and
-// INCLUSIVE for BETWEEN_INCLUSIVE — the two share every bucketing/parsing step
+// INCLUSIVE for BETWEEN_INCLUSIVE — the two share every admission step
 // (expandBetween) and differ only in the final bound comparison, done here via
-// rangeMatch/rangeMatchMs.
+// rangeMatch/rangeMatchMs. A range is a positive operator: a stored value of
+// another type than the bounds' does not match.
 func (e Expansion) evalBetween(stored gjson.Result) bool {
 	inclusive := e.op == FilterBetweenInclusive
 	switch stored.Type {
@@ -574,40 +568,25 @@ func (e Expansion) evalBetween(stored gjson.Result) bool {
 		// declared numeric set rather than per sub-condition: expandBetween
 		// carries e.numTypes, not a sub-condition list. Under the collapse
 		// invariant the set has at most one member and the two coincide.
-		admitted := false
-		for _, u := range e.numTypes {
-			if AdmitsNumeric(u, dec) {
-				admitted = true
-				break
-			}
-		}
-		if !admitted {
+		if !slices.ContainsFunc(e.numTypes, func(u DataType) bool { return AdmitsNumeric(u, dec) }) {
 			return false
 		}
 		return rangeMatch(e.numLo.Cmp(dec), dec.Cmp(e.numHi), inclusive)
 
 	case gjson.String:
+		if e.family != familyString {
+			return false
+		}
 		s := stored.String()
-		if len(e.tempRanges) > 0 {
-			// Same stored-side type-slot discipline as evalCompare: classify the
-			// stored ISO string to its natural subtype and test it only against the
-			// range declared for that exact subtype.
-			if src, ok := parseNatural(s); ok {
-				ms := src.Millis()
-				for _, tr := range e.tempRanges {
-					if tr.typ != src.Type {
-						continue
-					}
-					if rangeMatchMs(tr.lo, ms, tr.hi, inclusive) {
-						return true
-					}
-				}
-			}
+		ts, ok := stringTypeOf(s, e.declared)
+		if !ok || ts.typ != e.operandType {
+			return false
 		}
-		if e.strBetween && rangeMatch(strings.Compare(e.strLo, s), strings.Compare(s, e.strHi), inclusive) {
-			return true
+		if e.strBetween {
+			return rangeMatch(strings.Compare(e.strLo, s), strings.Compare(s, e.strHi), inclusive)
 		}
-		return false
+		tr := e.tempRanges[0]
+		return rangeMatchMs(tr.lo, ts.temporal.Millis(), tr.hi, inclusive)
 	}
 	return false
 }
@@ -704,17 +683,6 @@ func eqNeResult(equal bool, op FilterOp) bool {
 		return !equal
 	}
 	return false
-}
-
-func compareRune(a, b rune) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	default:
-		return 0
-	}
 }
 
 func fold(s string) string { return strings.ToLower(s) }

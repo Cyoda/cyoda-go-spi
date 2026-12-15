@@ -1,6 +1,7 @@
 package spi
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/tidwall/gjson"
@@ -170,10 +171,10 @@ func prepareNode(f Filter) (preparedNode, error) {
 		// TestPreparedFilter_ValidMetaPathAbsentValueStillNonMatches.
 		return preparedNode{}, fmt.Errorf("%w: meta path %q is not in the canonical meta vocabulary", ErrUnevaluableLeaf, f.Path)
 	}
-	// The operand is checked before it is stringified: OperandString maps a
-	// nil operand to "" and an object to its printed form, both of which
-	// ExpandLeaf would accept as a real operand. A range leaf is checked on
-	// Values, the field ExpandLeaf reads for it; every other leaf on Value.
+	// The operand's shape is checked here, before ExpandLeaf judges its type,
+	// so a range leaf whose pair was put in Value rather than Values gets the
+	// hint below. A range leaf is checked on Values, the field ExpandLeaf
+	// reads for it; every other leaf on Value.
 	isRange := f.Op == FilterBetween || f.Op == FilterBetweenInclusive
 	operand := f.Value
 	if isRange {
@@ -185,13 +186,16 @@ func prepareNode(f Filter) (preparedNode, error) {
 		}
 		return preparedNode{}, fmt.Errorf("%w: path %q: op %q: %w", ErrUnevaluableLeaf, f.Path, f.Op, err)
 	}
-	operandStr := OperandString(f.Value)
-	exp, err := ExpandLeaf(f.Op, operandStr, valuesToStrings(f.Values), f.Declared)
+	exp, err := ExpandLeaf(f.Op, f.Value, f.Values, f.Declared)
 	if err != nil {
-		// truncateOperand caps the echo — see its doc comment — so a large
-		// operand on the ordinary "no declared type" rejection cannot inflate
-		// this 400 (and the WARN log built from it) to request size.
-		return preparedNode{}, fmt.Errorf("%w: operand %s for op %q: %v", ErrUnevaluableLeaf, truncateOperand(operandStr), f.Op, err)
+		var mismatch *OperandTypeMismatchError
+		if errors.As(err, &mismatch) {
+			// ExpandLeaf does not know the path; the error is its own, fresh
+			// for this call, so naming the path here changes no one else's.
+			mismatch.Path = f.Path
+			return preparedNode{}, fmt.Errorf("%w: %w", ErrUnevaluableLeaf, mismatch)
+		}
+		return preparedNode{}, fmt.Errorf("%w: path %q: op %q: %w", ErrUnevaluableLeaf, f.Path, f.Op, err)
 	}
 	// The pattern-compile failure ExpandLeaf swallows (compileLeafPattern's
 	// error is deliberately discarded there, leaving strMatch nil, for
@@ -291,18 +295,9 @@ func (n *preparedNode) match(data []byte, meta EntityMeta) bool {
 // its single bridged result through metaGjsonResult, same contract as the
 // pre-split filterStoredResult.
 //
-// KNOWN DIVERGENCE, deliberately not resolved here. A temporal meta field
-// (creationDate / lastUpdateTime) bridges to an RFC3339 string, and this
-// evaluator applies a text or pattern operator to it lexically — where the
-// predicate-tree evaluator in the consuming service guards the same case to a
-// non-match on field identity. The same request therefore answers differently
-// depending on whether the query pushes down.
-//
-// Do NOT resolve this by aligning either evaluator. A text or pattern operator
-// on a temporal field is not a supported predicate, and the resolution is to
-// refuse it at the shared validation boundary, which makes both evaluators'
-// behaviour unreachable. Aligning here would specify semantics for a predicate
-// that is being withdrawn.
+// A temporal meta field (creationDate / lastUpdateTime) bridges to an RFC3339
+// string. A text or pattern operator on it is refused by operand admission on
+// the leaf ConditionToFilter builds, which declares the field ZonedDateTime.
 func (n *preparedNode) storedAll(data []byte, meta EntityMeta) []gjson.Result {
 	if n.source == SourceMeta {
 		r, _ := metaGjsonResult(n.path, meta)

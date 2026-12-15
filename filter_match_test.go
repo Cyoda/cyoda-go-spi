@@ -457,7 +457,7 @@ func TestPrepare_NegativeOnNull_NonMatch(t *testing.T) {
 }
 
 // TestPrepare_TemporalMetaViaDeclared exercises a temporal meta leaf routed
-// through the kernel by Declared=[ZonedDateTime] (no Coercion): the stored
+// through the kernel by Declared=[ZonedDateTime]: the stored
 // time.Time is bridged to an RFC3339 string and the kernel's temporal branch
 // classifies + compares it as an instant.
 func TestPrepare_TemporalMetaViaDeclared(t *testing.T) {

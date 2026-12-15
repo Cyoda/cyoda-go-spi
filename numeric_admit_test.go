@@ -1,6 +1,7 @@
 package spi
 
 import (
+	"encoding/json"
 	"math/big"
 	"strings"
 	"testing"
@@ -124,7 +125,7 @@ func TestAdmitsNumeric_AdmittedValueIsFindable(t *testing.T) {
 			if !AdmitsNumeric(dt, v) {
 				continue
 			}
-			exp, err := ExpandLeaf(FilterEq, raw, nil, []DataType{dt})
+			exp, err := ExpandLeaf(FilterEq, json.Number(raw), nil, []DataType{dt})
 			if err != nil {
 				t.Errorf("%s admits %s but ExpandLeaf errored: %v", dt, raw, err)
 				continue

@@ -3,6 +3,7 @@ package spi
 import (
 	"encoding/json"
 	"errors"
+	"github.com/google/uuid"
 	"reflect"
 	"strings"
 	"testing"
@@ -77,13 +78,16 @@ func TestPlanPushdown(t *testing.T) {
 		{name: "wildcard path below another hop", filter: pushLeaf(FilterIsNull, "items[0].tags[*].name", nil), recheck: true},
 		{name: "positional subscript", filter: pushLeaf(FilterEq, "tags[0]", "x"), pushed: "eq:tags[0]"},
 		{
-			name:    "CONTAINS on creationDate",
-			filter:  Filter{Op: FilterContains, Source: SourceMeta, Path: "creationDate", Value: "2024", Declared: []DataType{ZonedDateTime}},
+			// A caller that declares String on a temporal meta field gets the
+			// text operator admitted; the field has no stored text, so the
+			// leaf is never pushed.
+			name:    "CONTAINS on creationDate declared String",
+			filter:  Filter{Op: FilterContains, Source: SourceMeta, Path: "creationDate", Value: "2024", Declared: []DataType{String}},
 			recheck: true,
 		},
 		{
-			name:    "STARTS_WITH on lastUpdateTime",
-			filter:  Filter{Op: FilterStartsWith, Source: SourceMeta, Path: "lastUpdateTime", Value: "2024", Declared: []DataType{ZonedDateTime}},
+			name:    "STARTS_WITH on lastUpdateTime declared String",
+			filter:  Filter{Op: FilterStartsWith, Source: SourceMeta, Path: "lastUpdateTime", Value: "2024", Declared: []DataType{String}},
 			recheck: true,
 		},
 		{
@@ -251,22 +255,19 @@ func TestPlanPushdown_LeafView(t *testing.T) {
 		}
 	})
 
-	t.Run("a quoted and an unquoted number give the same view", func(t *testing.T) {
-		quoted := planLeaf(t, dataLeaf(FilterEq, "42", Integer, String))
-		bare := planLeaf(t, dataLeaf(FilterEq, json.Number("42"), Integer, String))
-		if !reflect.DeepEqual(quoted, bare) {
-			t.Errorf("views differ: %+v and %+v", quoted, bare)
+	t.Run("a number and a string give the conditions of their own type only", func(t *testing.T) {
+		number := planLeaf(t, dataLeaf(FilterEq, json.Number("42"), Integer, String))
+		if len(number.Numeric) != 1 || number.Numeric[0].Value.Cmp(mustDecimal(t, "42")) != 0 || len(number.Others) != 0 {
+			t.Errorf("view = %+v, want one numeric condition with value 42 and nothing else", number)
 		}
-		if len(quoted.Numeric) != 1 || quoted.Numeric[0].Value.Cmp(mustDecimal(t, "42")) != 0 {
-			t.Errorf("Numeric = %+v, want one condition with value 42", quoted.Numeric)
-		}
-		if want := []OtherCondition{{Type: String, Value: "42"}}; !reflect.DeepEqual(quoted.Others, want) {
-			t.Errorf("Others = %+v, want %+v", quoted.Others, want)
+		text := planLeaf(t, dataLeaf(FilterEq, "42", Integer, String))
+		if want := []OtherCondition{{Type: String, Value: "42"}}; !reflect.DeepEqual(text.Others, want) || len(text.Numeric) != 0 {
+			t.Errorf("view = %+v, want Others %+v and no numeric condition", text, want)
 		}
 	})
 
-	t.Run("a date on creationDate is its first millisecond", func(t *testing.T) {
-		v := planLeaf(t, Filter{Op: FilterLt, Source: SourceMeta, Path: "creationDate", Value: "2024-01-01", Declared: []DataType{ZonedDateTime}})
+	t.Run("an instant on creationDate is its millisecond", func(t *testing.T) {
+		v := planLeaf(t, Filter{Op: FilterLt, Source: SourceMeta, Path: "creationDate", Value: "2024-01-01T00:00:00Z", Declared: []DataType{ZonedDateTime}})
 		want := []TemporalSubCondition{{Type: ZonedDateTime, Millis: 1704067200000, Op: FilterLt}}
 		if !reflect.DeepEqual(v.Temporal, want) {
 			t.Errorf("Temporal = %+v, want %+v", v.Temporal, want)
@@ -276,9 +277,10 @@ func TestPlanPushdown_LeafView(t *testing.T) {
 		}
 	})
 
-	t.Run("character and boolean operands are parsed values", func(t *testing.T) {
-		if v := planLeaf(t, dataLeaf(FilterEq, "x", Character)); !reflect.DeepEqual(v.Others, []OtherCondition{{Type: Character, Value: 'x'}}) {
-			t.Errorf("Others = %+v, want the rune x", v.Others)
+	t.Run("boolean and uuid operands are typed values", func(t *testing.T) {
+		const id = "7d444840-9dc0-11d1-b245-5ffdce74fad2"
+		if v := planLeaf(t, dataLeaf(FilterEq, id, UUIDType)); !reflect.DeepEqual(v.Others, []OtherCondition{{Type: UUIDType, Value: uuid.MustParse(id)}}) {
+			t.Errorf("Others = %+v, want the UUID %s", v.Others, id)
 		}
 		if v := planLeaf(t, dataLeaf(FilterEq, true, Boolean)); !reflect.DeepEqual(v.Others, []OtherCondition{{Type: Boolean, Value: true}}) {
 			t.Errorf("Others = %+v, want true", v.Others)
@@ -326,7 +328,7 @@ func TestPlanPushdown_LeafView(t *testing.T) {
 	})
 
 	t.Run("a temporal range is floored milliseconds per type", func(t *testing.T) {
-		v := planLeaf(t, rangeLeaf(FilterBetween, "2024-01-01", "2024-01-02", ZonedDateTime))
+		v := planLeaf(t, rangeLeaf(FilterBetween, "2024-01-01T00:00:00Z", "2024-01-02T00:00:00Z", ZonedDateTime))
 		want := []TemporalRange{{Type: ZonedDateTime, LoMillis: 1704067200000, HiMillis: 1704153600000}}
 		if !reflect.DeepEqual(v.TemporalRanges, want) {
 			t.Errorf("TemporalRanges = %+v, want %+v", v.TemporalRanges, want)
@@ -334,9 +336,10 @@ func TestPlanPushdown_LeafView(t *testing.T) {
 	})
 }
 
-// Stored text is one family: the temporal conditions and Others both apply to
-// it. Each row states the view and the kernel's answers for the same leaf.
-func TestPlanPushdown_LeafView_TextIsOneFamily(t *testing.T) {
+// Stored text is typed with StringTypeOf over the field's declared types, and
+// a condition applies only to stored text of its own type. Each row states the
+// view and the kernel's answers for the same leaf.
+func TestPlanPushdown_LeafView_TextIsTyped(t *testing.T) {
 	const instant = `{"n":"2024-01-01T00:00:00Z"}`
 	const date = `{"n":"2024-01-01"}`
 	cases := []struct {
@@ -348,10 +351,10 @@ func TestPlanPushdown_LeafView_TextIsOneFamily(t *testing.T) {
 		noMatch  []string
 	}{
 		{
-			name:   "a plain string operand is a String condition, and stored temporal text is compared with it",
+			name:   "a plain string operand is a String condition, and stored date-time text is not String there",
 			filter: dataLeaf(FilterLt, "abc", ZonedDateTime, String),
 			text:   true,
-			match:  []string{instant, `{"n":"abb"}`}, noMatch: []string{`{"n":"abd"}`, `{"n":1}`},
+			match:  []string{`{"n":"abb"}`}, noMatch: []string{instant, `{"n":"abd"}`, `{"n":1}`},
 		},
 		{
 			name:     "a temporal condition applies only to stored text of its own type",
@@ -360,10 +363,10 @@ func TestPlanPushdown_LeafView_TextIsOneFamily(t *testing.T) {
 			match:    []string{instant}, noMatch: []string{date, `{"n":"x"}`},
 		},
 		{
-			name:     "stored text a temporal condition refuses can match the String condition",
+			name:     "a date-time operand beside String gives the temporal condition only",
 			filter:   dataLeaf(FilterGt, "2023-01-01T00:00:00Z", ZonedDateTime, String),
-			temporal: 1, text: true,
-			match: []string{instant, date, `{"n":"x"}`}, noMatch: []string{`{"n":"1"}`},
+			temporal: 1,
+			match:    []string{instant}, noMatch: []string{date, `{"n":"x"}`, `{"n":"1"}`},
 		},
 		{
 			name:     "a temporal range applies only to stored text of its own type",
@@ -372,10 +375,16 @@ func TestPlanPushdown_LeafView_TextIsOneFamily(t *testing.T) {
 			match:    []string{instant}, noMatch: []string{date},
 		},
 		{
-			name:     "stored text a temporal range refuses can match the string range",
+			name:     "a date-time range beside String gives the temporal range only",
 			filter:   rangeLeaf(FilterBetween, "2023-01-01T00:00:00Z", "2025-01-01T00:00:00Z", ZonedDateTime, String),
-			temporal: 1, text: true,
-			match: []string{instant, date}, noMatch: []string{`{"n":"2026"}`},
+			temporal: 1,
+			match:    []string{instant}, noMatch: []string{date, `{"n":"2026"}`},
+		},
+		{
+			name:   "a string range beside a date-time type is a String range",
+			filter: rangeLeaf(FilterBetween, "a", "c", ZonedDateTime, String),
+			text:   true,
+			match:  []string{`{"n":"b"}`}, noMatch: []string{instant, `{"n":"d"}`},
 		},
 	}
 	for _, tc := range cases {
@@ -415,13 +424,12 @@ func TestLeafView_ParsesStoredText(t *testing.T) {
 		{"temporal comparison", dataLeaf(FilterGt, "2024-01-01", LocalDate), true},
 		{"temporal range", rangeLeaf(FilterBetween, "2024-01-01", "2024-01-02", LocalDate), true},
 		{"uuid", dataLeaf(FilterEq, id, UUIDType), true},
-		{"time uuid", dataLeaf(FilterEq, id, TimeUUIDType), true},
-		{"uuid beside a string", dataLeaf(FilterEq, id, String, UUIDType), true},
+		{"uuid-shaped text beside a string is a String condition", dataLeaf(FilterEq, id, String, UUIDType), false},
 		{"plain string on a temporal or string field", dataLeaf(FilterEq, "abc", ZonedDateTime, String), false},
 		{"plain string on a uuid or string field", dataLeaf(FilterEq, "abc", UUIDType, String), false},
 		{"number", dataLeaf(FilterEq, json.Number("1"), Integer), false},
 		{"presence of a temporal field", dataLeaf(FilterNotNull, nil, LocalDate), false},
-		{"meta temporal", Filter{Op: FilterGt, Source: SourceMeta, Path: "creationDate", Value: "2024-01-01", Declared: []DataType{ZonedDateTime}}, false},
+		{"meta temporal", Filter{Op: FilterGt, Source: SourceMeta, Path: "creationDate", Value: "2024-01-01T00:00:00Z", Declared: []DataType{ZonedDateTime}}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -446,8 +454,8 @@ func TestPlanPushdown_ViewIsACopy(t *testing.T) {
 			func(v *LeafView) { v.Numeric[0] = NumericSubCondition{} }},
 		{"temporal", dataLeaf(FilterEq, "2024-01-01", LocalDate), `{"n":"2024-01-01"}`,
 			func(v *LeafView) { v.Temporal[0] = TemporalSubCondition{} }},
-		{"other", dataLeaf(FilterEq, "x", Character), `{"n":"x"}`,
-			func(v *LeafView) { v.Others[0] = OtherCondition{Type: Character, Value: 'y'} }},
+		{"other", dataLeaf(FilterEq, "x", String), `{"n":"x"}`,
+			func(v *LeafView) { v.Others[0] = OtherCondition{Type: String, Value: "y"} }},
 		{"numeric range", rangeLeaf(FilterBetween, json.Number("1"), json.Number("3"), Integer), `{"n":2}`,
 			func(v *LeafView) { v.NumericRange.Types[0] = String; v.NumericRange.Hi = Decimal{} }},
 		{"temporal range", rangeLeaf(FilterBetweenInclusive, "2024-01-01", "2024-01-02", LocalDate), `{"n":"2024-01-01"}`,

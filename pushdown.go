@@ -40,19 +40,20 @@ const (
 // differently from the re-check. Everything in it is a copy: changing it does
 // not change the filter.
 //
-// A stored value is a number, text or a boolean, and is tested only against
-// the conditions of its own family. The leaf matches when any of them matches;
-// a family with no condition here matches no row.
+// The conditions are those of one family, the operand's: a number operand
+// gives Numeric or NumericRange, a boolean the Boolean condition in Others,
+// and a string operand the conditions of the one type [StringTypeOf] gives it
+// on the field. A stored value is tested only against conditions of its own
+// type; a stored value of any other type matches no condition here.
 //
 //   - A number is tested against Numeric, or NumericRange.
-//   - Text is tested against Temporal and the text conditions in Others
-//     together, or TemporalRanges and StringRange together. A temporal
-//     condition or range applies only to stored text whose own temporal type
-//     equals its Type: a ZonedDateTime condition does not match a stored
-//     "2024-01-01", which is a LocalDate. A String condition or range applies
-//     to all stored text, also text that reads as a date: "abc" under LT on a
-//     field declared ZonedDateTime and String has no temporal condition, and
-//     matches a stored "2024-01-01T00:00:00Z".
+//   - Text is typed with [StringTypeOf] over the field's declared types, and
+//     is tested against the conditions of that type only: Temporal or
+//     TemporalRanges of its temporal type, or the String or UUIDType
+//     condition in Others, or StringRange for String. A ZonedDateTime
+//     condition does not match a stored "2024-01-01", which is a LocalDate;
+//     a String condition does not match a stored "2024-01-01T00:00:00Z" on a
+//     field that declares ZonedDateTime, which is a ZonedDateTime there.
 //   - A boolean is tested against the Boolean condition in Others.
 type LeafView struct {
 	Kind   LeafKind
@@ -77,18 +78,16 @@ type LeafView struct {
 	Operand string
 }
 
-// OtherCondition is the operand parsed as one declared type that is neither
-// numeric nor temporal. By Type:
+// OtherCondition is the operand as one declared type that is neither numeric
+// nor temporal. By Type:
 //
 //   - String: Value is a string, compared in byte order.
-//   - Character: Value is a rune, compared with stored text of exactly one
-//     rune; longer or empty text does not match.
 //   - Boolean: Value is a bool, compared with a stored boolean.
-//   - UUIDType, TimeUUIDType: Value is a uuid.UUID, compared with stored text
-//     that parses as a UUID.
+//   - UUIDType: Value is a uuid.UUID, compared with stored text that parses as
+//     a UUID.
 //
-// Boolean, UUIDType and TimeUUIDType have equality only: under an ordering op
-// the condition matches no row.
+// Boolean and UUIDType have equality only: an ordering op on such an operand
+// is refused.
 type OtherCondition struct {
 	Type  DataType
 	Value any
@@ -115,7 +114,7 @@ type StringRange struct {
 }
 
 // ParsesStoredText reports whether the kernel has to parse the stored string
-// to decide this leaf: a data field compared as a temporal, UUID or TimeUUID.
+// to decide this leaf: a data field compared as a temporal or a UUID.
 // Several spellings denote one such value, so a comparison over the stored
 // text can miss rows.
 func (l LeafView) ParsesStoredText() bool {
@@ -126,7 +125,7 @@ func (l LeafView) ParsesStoredText() bool {
 		return true
 	}
 	return slices.ContainsFunc(l.Others, func(c OtherCondition) bool {
-		return c.Type == UUIDType || c.Type == TimeUUIDType
+		return c.Type == UUIDType
 	})
 }
 

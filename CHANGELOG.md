@@ -14,6 +14,32 @@ MAINTAINING.md.
 
 ### Breaking
 
+- **`ExpandLeaf` takes the operand with its JSON kind; operands that fit no
+  declared type are refused with `ErrOperandTypeMismatch`; `FilterCoercion`
+  removed** (notified: cyoda/cyoda-go-cassandra#126). An operand has a type
+  on its field only by its own JSON kind: a JSON number has the field's
+  numeric types, a boolean `BOOLEAN`, and a string its own date or time type,
+  else `STRING`, else `UUID` (`StringTypeOf`). A leaf whose operand has no
+  such type, or whose operator does not apply to it (an ordering on a boolean
+  or a UUID, a text operator on a field that does not declare `STRING`, a
+  range whose bounds have two types), is refused: `Prepare` and
+  `PlanPushdown` return an error wrapping both `ErrUnevaluableLeaf` and
+  `ErrOperandTypeMismatch`, with an `*OperandTypeMismatchError` naming the
+  path, the operator, the operand's kind and the declared types. No value is
+  converted from one JSON type to another: a quoted number, a quoted boolean,
+  a number on a text field and a coarse or offset date are refused, and a
+  positive operator compares only stored values of the operand's type (a
+  present value of another type is false for it and true for a negative
+  operator). `ExpandLeaf` takes `operand any` and `values []any`;
+  `Filter.Coercion`, `FilterCoercion`, `CoerceNone`, `CoerceTemporal`,
+  `ExpandTemporalOperand` and `ParseStringOrNull` are removed;
+  `TemporalSubCondition.Op` is always the leaf's operator; `OtherCondition`
+  holds only `STRING`, `BOOLEAN` and `UUID`; `ParseTemporalSubtype` no longer
+  reads a date-time with an offset as a `LOCAL_DATE_TIME`. The new conformance subtest
+  `Searcher/PrepareRefusesMismatchedOperands` requires `Search` to refuse such
+  a filter with `ErrOperandTypeMismatch`. Migration: render `LeafView` (never
+  `Filter.Value`), let `Prepare`'s error through `Search` with `%w`, and send
+  each operand as the JSON kind of the field's type.
 - **`NumericFloat` is removed.** It had no caller (notified:
   cyoda/cyoda-go-cassandra#126). Migration: use `JSONNumberFloat64` or a
   type switch.
@@ -56,12 +82,13 @@ MAINTAINING.md.
 - **`Search` returns every row the filter kernel matches, at the limits of the
   types too.** The new conformance group `Searcher/Boundary` compares `Search`
   with the kernel for operands and stored numbers beyond binary64, numbers
-  that need more than 17 digits, quoted number and boolean operands, an
-  unquoted boolean for a string operator, an unquoted number on a text field,
-  coarse operands on `creationDate`, operands of another precision on a date
-  field, string operators on a date field, an empty suffix, other spellings of
-  a UUID, a `[0]` position on a value that is no array, and text operands that
-  hold U+0000 on a data field and on `state`. Breaking because the cases fail
+  that need more than 17 digits, number and string operands on a field of
+  numbers and text, boolean and string operands on a field of booleans and
+  text, year and date operands on a field of both, date-time and string
+  operands on a field of both, string operators on a field of dates and text,
+  an empty suffix, other spellings of a UUID, a `[0]` position on a value that
+  is no array, and text operands that hold U+0000 on a data field and on
+  `state`. Breaking because the cases fail
   on an implementor whose pushed predicate loses such a row (notified:
   cyoda/cyoda-go-cassandra#126). Migration: push only a predicate that selects
   every row the kernel matches (`PlanPushdown`), and re-check the rest.

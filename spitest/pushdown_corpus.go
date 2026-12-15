@@ -266,14 +266,13 @@ func longNumberFilters() []spi.Filter {
 			for _, op := range compareOps {
 				out = append(out, compareLeaf(op, "v", json.Number(n), declared...))
 			}
-			out = append(out, compareLeaf(spi.FilterEq, "v", n, declared...))
 		}
 		for _, op := range rangeOps {
 			out = append(out,
 				rangeLeaf(op, "v", json.Number("2"), json.Number("3"), declared...),
-				rangeLeaf(op, "v", "-2.5", longLiteral, declared...),
+				rangeLeaf(op, "v", json.Number("-2.5"), json.Number(longLiteral), declared...),
 				rangeLeaf(op, "v", json.Number(longOperand), json.Number("3"), declared...),
-				rangeLeaf(op, "v", "1e400", "1e20000", declared...))
+				rangeLeaf(op, "v", json.Number("1e400"), json.Number("1e20000"), declared...))
 		}
 	}
 	return out
@@ -455,50 +454,30 @@ var namedPushdownCases = []pushdownCase{
 		},
 	},
 	{
-		name:   "QuotedNumberEquals",
-		stored: []string{"42", "42.0", "100"},
+		// On a field of numbers and text, a number operand compares with the
+		// stored numbers only and a string operand with the stored text only,
+		// "42" < "5" byte by byte.
+		name:   "NumberAndTextOnMixedField",
+		stored: []string{"42", "42.0", `"42"`, "100", `"5"`},
 		checks: []pushdownCheck{
-			{compareLeaf(spi.FilterEq, "QuotedNumberEquals", "42", spi.Integer), []string{"42", "42.0"}},
-			{compareLeaf(spi.FilterEq, "QuotedNumberEquals", "42.0", spi.Integer), []string{"42", "42.0"}},
+			{compareLeaf(spi.FilterEq, "NumberAndTextOnMixedField", json.Number("42"), spi.Integer, spi.String), []string{"42", "42.0"}},
+			{compareLeaf(spi.FilterEq, "NumberAndTextOnMixedField", "42", spi.Integer, spi.String), []string{`"42"`}},
+			{compareLeaf(spi.FilterGt, "NumberAndTextOnMixedField", json.Number("42"), spi.Integer, spi.String), []string{"100"}},
+			{compareLeaf(spi.FilterGt, "NumberAndTextOnMixedField", "42", spi.Integer, spi.String), []string{`"5"`}},
+			{compareLeaf(spi.FilterLt, "NumberAndTextOnMixedField", json.Number("50"), spi.Integer, spi.String), []string{"42", "42.0"}},
+			{rangeLeaf(spi.FilterBetween, "NumberAndTextOnMixedField", json.Number("1"), json.Number("50"), spi.Integer, spi.String), []string{"42", "42.0"}},
+			{rangeLeaf(spi.FilterBetween, "NumberAndTextOnMixedField", "1", "50", spi.Integer, spi.String), []string{`"42"`, `"5"`}},
 		},
 	},
 	{
-		// As text, "100" is below both "42" and "9".
-		name:   "QuotedNumberOrders",
-		stored: []string{"42", "100"},
+		// A boolean operand compares with the stored booleans only, and a
+		// string operand with the stored text only.
+		name:   "BooleanAndTextOnMixedField",
+		stored: []string{"true", "false", `"true"`, "1"},
 		checks: []pushdownCheck{
-			{compareLeaf(spi.FilterGt, "QuotedNumberOrders", "42", spi.Integer), []string{"100"}},
-			{rangeLeaf(spi.FilterBetween, "QuotedNumberOrders", "9", "101", spi.Integer), []string{"42", "100"}},
-		},
-	},
-	{
-		name:   "QuotedBoolean",
-		stored: []string{"true", "false"},
-		checks: []pushdownCheck{
-			{compareLeaf(spi.FilterEq, "QuotedBoolean", "true", spi.Boolean), []string{"true"}},
-		},
-	},
-	{
-		// The operand is a number for the stored numbers and text for the
-		// stored text.
-		name:   "QuotedNumberOnMixedField",
-		stored: []string{"42", "42.0", `"42"`, "100"},
-		checks: []pushdownCheck{
-			{compareLeaf(spi.FilterEq, "QuotedNumberOnMixedField", "42", spi.Integer, spi.String), []string{"42", "42.0", `"42"`}},
-			{compareLeaf(spi.FilterEq, "QuotedNumberOnMixedField", "42.0", spi.Integer, spi.String), []string{"42", "42.0"}},
-			{compareLeaf(spi.FilterGt, "QuotedNumberOnMixedField", "42", spi.Integer, spi.String), []string{"100"}},
-		},
-	},
-	{
-		// creationDate holds in every document, so the case's own field keeps
-		// the other cases' documents out.
-		name:   "CoarseTemporalMeta",
-		stored: []string{"1"},
-		checks: []pushdownCheck{
-			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "CoarseTemporalMeta"),
-				metaLeaf(spi.FilterLt, "creationDate", "2099-01-01")), []string{"1"}},
-			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "CoarseTemporalMeta"),
-				metaRangeLeaf(spi.FilterBetween, "creationDate", "2001", "2099")), []string{"1"}},
+			{compareLeaf(spi.FilterEq, "BooleanAndTextOnMixedField", true, spi.Boolean), []string{"true"}},
+			{compareLeaf(spi.FilterEq, "BooleanAndTextOnMixedField", false, spi.Boolean, spi.String), []string{"false"}},
+			{compareLeaf(spi.FilterEq, "BooleanAndTextOnMixedField", "true", spi.Boolean, spi.String), []string{`"true"`}},
 		},
 	},
 	{
@@ -510,63 +489,41 @@ var namedPushdownCases = []pushdownCase{
 		},
 	},
 	{
-		// To a string operator a boolean operand is the text "true".
-		name:   "BooleanOperandOfStringOp",
-		stored: []string{`"true"`, `"untrue"`, `"trueish"`, `"abc"`},
-		checks: []pushdownCheck{
-			{compareLeaf(spi.FilterContains, "BooleanOperandOfStringOp", true, spi.String), []string{`"true"`, `"untrue"`, `"trueish"`}},
-			{compareLeaf(spi.FilterStartsWith, "BooleanOperandOfStringOp", true, spi.String), []string{`"true"`, `"trueish"`}},
-			{compareLeaf(spi.FilterEndsWith, "BooleanOperandOfStringOp", true, spi.String), []string{`"true"`, `"untrue"`}},
-		},
-	},
-	{
-		// A stored text compares with the operand's text, byte by byte:
-		// "-1" < "0" < "1" < "10" < "3" < "5" < "50" < "a". On a field that
-		// also holds numbers, a stored number compares with it as a number.
-		name:   "NumberOperandOnTextField",
-		stored: []string{`"a"`, `"-1"`, `"10"`, `"3"`, "42"},
-		checks: []pushdownCheck{
-			{compareLeaf(spi.FilterGt, "NumberOperandOnTextField", json.Number("0"), spi.String), []string{`"a"`, `"10"`, `"3"`}},
-			{compareLeaf(spi.FilterLt, "NumberOperandOnTextField", json.Number("5"), spi.String), []string{`"-1"`, `"10"`, `"3"`}},
-			{rangeLeaf(spi.FilterBetween, "NumberOperandOnTextField", json.Number("1"), json.Number("5"), spi.String), []string{`"10"`, `"3"`}},
-			{compareLeaf(spi.FilterGt, "NumberOperandOnTextField", json.Number("5"), spi.Integer, spi.String), []string{"42", `"a"`}},
-			{rangeLeaf(spi.FilterBetween, "NumberOperandOnTextField", json.Number("1"), json.Number("50"), spi.Integer, spi.String), []string{"42", `"10"`, `"3"`}},
-		},
-	},
-	{
-		// Only a stored value of the field's own subtype is compared. The
-		// operand is cut to a year, and the op allows for what the cut drops:
-		// >= a day inside 2024 is > 2024, and < that day is <= 2024. The first
-		// day of a year is cut without loss, so = it is = 2024.
-		name:   "DateOperandOnYearField",
+		// On a field of years and dates, a year operand compares with the
+		// stored years only and a date operand with the stored dates only.
+		name:   "YearAndDateField",
 		stored: []string{`"2023"`, `"2024"`, `"2025"`, `"2024-09-09"`, `"2024-09-10"`},
 		checks: []pushdownCheck{
-			{compareLeaf(spi.FilterGte, "DateOperandOnYearField", "2024-09-09", spi.Year), []string{`"2025"`}},
-			{compareLeaf(spi.FilterLt, "DateOperandOnYearField", "2024-09-09", spi.Year), []string{`"2023"`, `"2024"`}},
-			{compareLeaf(spi.FilterEq, "DateOperandOnYearField", "2024-01-01", spi.Year), []string{`"2024"`}},
-			{rangeLeaf(spi.FilterBetweenInclusive, "DateOperandOnYearField", "2023-06-01", "2024-06-01", spi.Year), []string{`"2023"`, `"2024"`}},
-			{compareLeaf(spi.FilterEq, "DateOperandOnYearField", "2024-09-09", spi.LocalDate), []string{`"2024-09-09"`}},
+			{compareLeaf(spi.FilterGte, "YearAndDateField", "2024-09-09", spi.Year, spi.LocalDate), []string{`"2024-09-09"`, `"2024-09-10"`}},
+			{compareLeaf(spi.FilterLt, "YearAndDateField", "2024-09-10", spi.Year, spi.LocalDate), []string{`"2024-09-09"`}},
+			{compareLeaf(spi.FilterGte, "YearAndDateField", "2024", spi.Year, spi.LocalDate), []string{`"2024"`, `"2025"`}},
+			{compareLeaf(spi.FilterEq, "YearAndDateField", "2024", spi.Year, spi.LocalDate), []string{`"2024"`}},
+			{rangeLeaf(spi.FilterBetweenInclusive, "YearAndDateField", "2023", "2024", spi.Year, spi.LocalDate), []string{`"2023"`, `"2024"`}},
+			{compareLeaf(spi.FilterEq, "YearAndDateField", "2024-09-09", spi.LocalDate), []string{`"2024-09-09"`}},
 		},
 	},
 	{
-		// The operand is an instant for the stored instants and text for every
-		// stored text. "2024-01" is the first instant of January, which two of
-		// them name; and 01:00+01:00 is before 00:30Z, though not as text.
+		// On a field of instants and text, an instant operand compares with
+		// the stored instants only, and other text with the stored text that
+		// is no instant: "2024-01" is a year and month, which the field does
+		// not declare, so it is text there. 01:00+01:00 is 00:00Z.
 		name:   "DateOperandOnMixedField",
 		stored: []string{`"2024-01"`, `"2024-01-01T00:00:00Z"`, `"2024-01-01T01:00:00+01:00"`, `"2024-01-02T00:00:00Z"`, `"abc"`},
 		checks: []pushdownCheck{
-			{compareLeaf(spi.FilterEq, "DateOperandOnMixedField", "2024-01", spi.ZonedDateTime, spi.String), []string{`"2024-01"`, `"2024-01-01T00:00:00Z"`, `"2024-01-01T01:00:00+01:00"`}},
-			{compareLeaf(spi.FilterLt, "DateOperandOnMixedField", "2024-01-01T00:30:00Z", spi.ZonedDateTime, spi.String), []string{`"2024-01"`, `"2024-01-01T00:00:00Z"`, `"2024-01-01T01:00:00+01:00"`}},
+			{compareLeaf(spi.FilterEq, "DateOperandOnMixedField", "2024-01", spi.ZonedDateTime, spi.String), []string{`"2024-01"`}},
+			{compareLeaf(spi.FilterEq, "DateOperandOnMixedField", "2024-01-01T00:00:00Z", spi.ZonedDateTime, spi.String), []string{`"2024-01-01T00:00:00Z"`, `"2024-01-01T01:00:00+01:00"`}},
+			{compareLeaf(spi.FilterLt, "DateOperandOnMixedField", "2024-01-01T00:30:00Z", spi.ZonedDateTime, spi.String), []string{`"2024-01-01T00:00:00Z"`, `"2024-01-01T01:00:00+01:00"`}},
+			{compareLeaf(spi.FilterLt, "DateOperandOnMixedField", "abc", spi.ZonedDateTime, spi.String), []string{`"2024-01"`}},
 		},
 	},
 	{
-		// A string operator tests the stored text, whatever the declared type.
-		name:   "StringOpOnDateField",
-		stored: []string{`"2024-09-09"`, `"2024-09-10"`, `"2025-09-09"`},
+		// A string operator tests the stored text the field types as String,
+		// never a stored date.
+		name:   "StringOpOnDateAndTextField",
+		stored: []string{`"2024-09-09"`, `"2024-x"`, `"x-09-0"`},
 		checks: []pushdownCheck{
-			{compareLeaf(spi.FilterStartsWith, "StringOpOnDateField", "2024-", spi.LocalDate), []string{`"2024-09-09"`, `"2024-09-10"`}},
-			{compareLeaf(spi.FilterContains, "StringOpOnDateField", "-09-0", spi.LocalDate), []string{`"2024-09-09"`, `"2025-09-09"`}},
-			{compareLeaf(spi.FilterEndsWith, "StringOpOnDateField", "-10", spi.LocalDate), []string{`"2024-09-10"`}},
+			{compareLeaf(spi.FilterStartsWith, "StringOpOnDateAndTextField", "2024-", spi.LocalDate, spi.String), []string{`"2024-x"`}},
+			{compareLeaf(spi.FilterContains, "StringOpOnDateAndTextField", "-09-0", spi.LocalDate, spi.String), []string{`"x-09-0"`}},
 		},
 	},
 	{
@@ -692,6 +649,44 @@ var namedPushdownCases = []pushdownCase{
 	},
 }
 
+// refusedOperandCases are leaves whose operand has no type on the field that
+// the operator applies to. [spi.Prepare] refuses each with
+// [spi.ErrOperandTypeMismatch]: no value is converted from one JSON type to
+// another, and a date or time operand is written in the declared type's own
+// format.
+var refusedOperandCases = []struct {
+	name   string
+	filter spi.Filter
+}{
+	{"QuotedNumberEquals", compareLeaf(spi.FilterEq, "v", "42", spi.Integer)},
+	{"QuotedNumberWithFraction", compareLeaf(spi.FilterEq, "v", "42.0", spi.Integer)},
+	{"QuotedNumberOrders", compareLeaf(spi.FilterGt, "v", "42", spi.Integer)},
+	{"QuotedNumberRange", rangeLeaf(spi.FilterBetween, "v", "9", "101", spi.Integer)},
+	{"QuotedBoolean", compareLeaf(spi.FilterEq, "v", "true", spi.Boolean)},
+	{"NumberOnBoolean", compareLeaf(spi.FilterEq, "v", json.Number("1"), spi.Boolean)},
+	{"BooleanOrders", compareLeaf(spi.FilterGt, "v", false, spi.Boolean)},
+	{"UUIDOrders", compareLeaf(spi.FilterLt, "v", corpusUUID, spi.UUIDType)},
+	{"BooleanOperandOfContains", compareLeaf(spi.FilterContains, "v", true, spi.String)},
+	{"BooleanOperandOfStartsWith", compareLeaf(spi.FilterStartsWith, "v", true, spi.String)},
+	{"BooleanOperandOfEndsWith", compareLeaf(spi.FilterEndsWith, "v", true, spi.String)},
+	{"NumberOperandOnTextField", compareLeaf(spi.FilterGt, "v", json.Number("0"), spi.String)},
+	{"NumberRangeOnTextField", rangeLeaf(spi.FilterBetween, "v", json.Number("1"), json.Number("5"), spi.String)},
+	{"RangeOfTwoKinds", rangeLeaf(spi.FilterBetween, "v", json.Number("1"), "5", spi.Integer, spi.String)},
+	{"RangeOfTwoTypes", rangeLeaf(spi.FilterBetween, "v", "2024-01-01", "zzz", spi.LocalDate, spi.String)},
+	{"DateOperandOnYearField", compareLeaf(spi.FilterGte, "v", "2024-09-09", spi.Year)},
+	{"FirstDayOnYearField", compareLeaf(spi.FilterEq, "v", "2024-01-01", spi.Year)},
+	{"DateRangeOnYearField", rangeLeaf(spi.FilterBetweenInclusive, "v", "2023-06-01", "2024-06-01", spi.Year)},
+	{"OffsetOnLocalDateTimeField", compareLeaf(spi.FilterEq, "v", "2024-01-01T10:00:00+02:00", spi.LocalDateTime)},
+	{"StartsWithOnDateField", compareLeaf(spi.FilterStartsWith, "v", "2024-", spi.LocalDate)},
+	{"ContainsOnDateField", compareLeaf(spi.FilterContains, "v", "-09-0", spi.LocalDate)},
+	{"EndsWithOnDateField", compareLeaf(spi.FilterEndsWith, "v", "-10", spi.LocalDate)},
+	{"ContainsOnNumberField", compareLeaf(spi.FilterContains, "v", "5", spi.Integer)},
+	{"CoarseDateOnCreationDate", metaLeaf(spi.FilterLt, "creationDate", "2099-01-01")},
+	{"CoarseRangeOnLastUpdateTime", metaRangeLeaf(spi.FilterBetween, "lastUpdateTime", "2001", "2099")},
+	{"ContainsOnCreationDate", metaLeaf(spi.FilterContains, "creationDate", "2024")},
+	{"NoDeclaredType", compareLeaf(spi.FilterEq, "v", "a")},
+}
+
 // namedPushdownDocs are the documents of cases.
 func namedPushdownDocs(cases []pushdownCase) []pushdownDoc {
 	var docs []pushdownDoc
@@ -735,51 +730,51 @@ func namedFiltersOnV() []spi.Filter {
 // pushdownSeed seeds every random choice of the suite.
 const pushdownSeed = 1_000_003
 
-// pushdownOperand is an operand and the kinds of value it reads as. The kinds
-// are stated here and not taken from the kernel: they decide which filters
-// have to be valid.
+// pushdownOperand is an operand and the kind of value its text spells. The
+// kinds are stated here and not taken from the kernel: they decide which
+// filters have to be valid.
 type pushdownOperand struct {
-	value                           any
-	number, boolean, uuid, timeUUID bool
-	isTemporal                      bool
-	temporal                        spi.DataType // the subtype, when isTemporal
+	value      any
+	uuid       bool
+	isTemporal bool
+	temporal   spi.DataType // the subtype, when isTemporal
 }
 
-// readsAs reports whether the operand is a value of type t. A temporal operand
-// reads as every temporal type, though it may then select nothing.
-func (o pushdownOperand) readsAs(t spi.DataType) bool {
+// typeOn is the type the operand has on a field of the declared types: a JSON
+// number has the field's numeric types, a boolean BOOLEAN, and a string its
+// own date or time type, else STRING, else UUID when it spells one. No value
+// is converted from one JSON type to another.
+func (o pushdownOperand) typeOn(declared []spi.DataType) (spi.DataType, bool) {
+	switch o.value.(type) {
+	case json.Number:
+		if i := slices.IndexFunc(declared, spi.IsNumeric); i >= 0 {
+			return declared[i], true
+		}
+		return 0, false
+	case bool:
+		return spi.Boolean, slices.Contains(declared, spi.Boolean)
+	}
 	switch {
-	case spi.IsNumeric(t):
-		return o.number
-	case t == spi.String:
-		return true
-	case t == spi.Character:
-		return utf8.RuneCountInString(spi.OperandString(o.value)) == 1
-	case t == spi.Boolean:
-		return o.boolean
-	case t == spi.UUIDType:
-		return o.uuid
-	case t == spi.TimeUUIDType:
-		return o.timeUUID
-	case isTemporalType(t):
-		return o.isTemporal
+	case o.isTemporal && slices.Contains(declared, o.temporal):
+		return o.temporal, true
+	case slices.Contains(declared, spi.String):
+		return spi.String, true
+	case o.uuid && slices.Contains(declared, spi.UUIDType):
+		return spi.UUIDType, true
 	}
-	return false
+	return 0, false
 }
 
-// bounds reports whether the operand can bound a range over the temporal type
-// t: a time of day has no date, and a date without a time has no time of day.
-func (o pushdownOperand) bounds(t spi.DataType) bool {
-	if !o.isTemporal {
-		return false
-	}
-	hasTime := func(t spi.DataType) bool {
-		return t == spi.LocalTime || t == spi.LocalDateTime || t == spi.ZonedDateTime
-	}
-	if o.temporal == spi.LocalTime || t == spi.LocalTime {
-		return hasTime(o.temporal) && hasTime(t)
-	}
-	return true
+// sameType reports whether two operands have one type on the field: a
+// numeric type stands for them all.
+func sameType(a, b spi.DataType) bool {
+	return a == b || (spi.IsNumeric(a) && spi.IsNumeric(b))
+}
+
+// orders reports whether the ordering operators apply to the type t:
+// BOOLEAN and UUID have equality only.
+func orders(t spi.DataType) bool {
+	return t != spi.Boolean && t != spi.UUIDType
 }
 
 // ownTexts are the stored strings of the temporal type t.
@@ -796,41 +791,26 @@ func isTemporalType(t spi.DataType) bool {
 	return slices.ContainsFunc(temporalDeclared, func(d []spi.DataType) bool { return d[0] == t })
 }
 
-func (o pushdownOperand) readsAsAny(types []spi.DataType) bool {
-	return slices.ContainsFunc(types, o.readsAs)
-}
-
-// numberOperand is n as a JSON number or as a quoted string: on a numeric
-// field both mean the number.
-func numberOperand(rng *rand.Rand, n string) pushdownOperand {
-	if rng.IntN(2) == 0 {
-		return pushdownOperand{value: json.Number(n), number: true}
-	}
-	return pushdownOperand{value: n, number: true}
+func numberOperand(n string) pushdownOperand {
+	return pushdownOperand{value: json.Number(n)}
 }
 
 func textOperands() []pushdownOperand {
-	out := []pushdownOperand{{value: true, boolean: true}, {value: false, boolean: true}}
+	out := []pushdownOperand{{value: true}, {value: false}}
 	for _, s := range storedTexts {
-		_, err := spi.ParseDecimal(s)
-		timeUUID := s == corpusTimeUUID || s == otherTimeUUID
 		out = append(out, pushdownOperand{
-			value:    s,
-			number:   err == nil,
-			boolean:  s == "true" || s == "false",
-			uuid:     timeUUID || s == corpusUUID || s == otherUUID,
-			timeUUID: timeUUID,
+			value: s,
+			uuid:  s == corpusUUID || s == otherUUID || s == corpusTimeUUID || s == otherTimeUUID,
 		})
 	}
 	// No stored text holds U+0000, and an operand may.
 	out = append(out, pushdownOperand{value: "b\x00"}, pushdownOperand{value: "\x00"})
 	for _, t := range storedTemporals {
 		for _, s := range t.texts {
-			out = append(out, pushdownOperand{value: s, number: t.typ == spi.Year, isTemporal: true, temporal: t.typ})
+			out = append(out, pushdownOperand{value: s, isTemporal: true, temporal: t.typ})
 		}
 	}
-	// A year may be sent as a JSON number.
-	return append(out, pushdownOperand{value: json.Number("2024"), number: true, isTemporal: true, temporal: spi.Year})
+	return out
 }
 
 var numericDeclared = [][]spi.DataType{
@@ -843,9 +823,12 @@ var temporalDeclared = [][]spi.DataType{
 	{spi.Year}, {spi.YearMonth}, {spi.LocalDate}, {spi.LocalDateTime}, {spi.LocalTime}, {spi.ZonedDateTime},
 }
 
+// textDeclared are the fields a string or boolean operand is generated for.
+// CHARACTER and TIME_UUID are never declared on a data field, and no operand
+// has either type.
 var textDeclared = slices.Concat([][]spi.DataType{
-	{spi.String}, {spi.Character}, {spi.Boolean}, {spi.UUIDType}, {spi.TimeUUIDType},
-	{spi.Integer, spi.String}, {spi.ZonedDateTime, spi.String},
+	{spi.String}, {spi.Boolean}, {spi.UUIDType},
+	{spi.Integer, spi.String}, {spi.ZonedDateTime, spi.String}, {spi.LocalDate, spi.String},
 }, temporalDeclared)
 
 var (
@@ -858,54 +841,43 @@ var (
 )
 
 // pushdownFilters builds the generated filters: every operand under every
-// declared set that reads it and every comparison op, then ranges, string
-// operators, nested paths, metadata fields, and groups of all these. A number
-// is compared for equality both as a JSON number and quoted, and for the other
-// ops in one of the two forms. anchor is the metadata of one stored entity,
-// whose values the metadata operands are built around.
+// declared set it has a type on and every comparison op that applies to the
+// type, then ranges, string operators, nested paths, metadata fields, and
+// groups of all these. anchor is the metadata of one stored entity, whose
+// values the metadata operands are built around.
 func pushdownFilters(rng *rand.Rand, anchor spi.EntityMeta) []spi.Filter {
-	numbers, texts := slices.Concat(storedNumbers, operandNumbers), textOperands()
-	numberOperands := func() []pushdownOperand {
-		out := make([]pushdownOperand, len(numbers))
-		for i, n := range numbers {
-			out[i] = numberOperand(rng, n)
-		}
-		return out
+	texts := textOperands()
+	numbers := make([]pushdownOperand, 0, len(storedNumbers)+len(operandNumbers))
+	for _, n := range slices.Concat(storedNumbers, operandNumbers) {
+		numbers = append(numbers, numberOperand(n))
 	}
 
 	var out []spi.Filter
 	add := func(f ...spi.Filter) { out = append(out, f...) }
 
 	for _, declared := range numericDeclared {
-		for _, n := range numbers {
-			add(compareLeaf(spi.FilterEq, "v", json.Number(n), declared...), compareLeaf(spi.FilterEq, "v", n, declared...))
-			for _, op := range compareOps[1:] {
-				add(compareLeaf(op, "v", numberOperand(rng, n).value, declared...))
-			}
-		}
-		add(rangeLeaves(rng, "v", numberOperands(), declared)...)
-	}
-	for _, declared := range textDeclared {
-		readable := operandsFor(texts, declared)
-		for _, o := range readable {
+		for _, o := range numbers {
 			for _, op := range compareOps {
 				add(compareLeaf(op, "v", o.value, declared...))
 			}
 		}
-		// A range over text or over two dates; the other types have none.
-		switch {
-		case slices.Contains(declared, spi.String):
-			add(rangeLeaves(rng, "v", readable, declared)...)
-		case isTemporalType(declared[0]):
+		add(rangeLeaves(rng, "v", numbers, declared)...)
+	}
+	for _, declared := range textDeclared {
+		typed := operandsFor(texts, declared)
+		for _, o := range typed {
+			typ, _ := o.typeOn(declared)
+			for _, op := range compareOps {
+				if isEquality(op) || orders(typ) {
+					add(compareLeaf(op, "v", o.value, declared...))
+				}
+			}
+		}
+		add(rangeLeaves(rng, "v", typed, declared)...)
+		if isTemporalType(declared[0]) {
 			own := ownTexts(declared[0])
 			for _, op := range rangeOps {
 				add(rangeLeaf(op, "v", slices.Min(own), slices.Max(own), declared...))
-			}
-			add(rangeLeaves(rng, "v", slices.DeleteFunc(readable, func(o pushdownOperand) bool { return !o.bounds(declared[0]) }), declared)...)
-			for _, s := range []string{"", "2024", "2024-09", "-09", "T", ":11", "Z", "00"} {
-				for _, op := range stringOps {
-					add(compareLeaf(op, "v", s, declared...))
-				}
 			}
 		}
 	}
@@ -914,18 +886,22 @@ func pushdownFilters(rng *rand.Rand, anchor spi.EntityMeta) []spi.Filter {
 			add(presenceLeaf(op, "v", declared...))
 		}
 	}
-	// A number as the operand of a text field is its text.
-	for _, declared := range [][]spi.DataType{{spi.String}, {spi.ZonedDateTime, spi.String}} {
-		for _, o := range numberOperands() {
-			add(compareLeaf(pick(rng, compareOps), "v", o.value, declared...))
-		}
-	}
 	for _, o := range texts {
+		if _, ok := o.value.(string); !ok {
+			continue // a string operator takes text
+		}
 		for _, op := range stringOps {
 			add(compareLeaf(op, "v", o.value, spi.String))
 		}
-		// The declared type has no part in a string operator.
-		add(compareLeaf(pick(rng, stringOps), "v", o.value, spi.Long))
+		// On a field that also declares another type, a string operator
+		// tests the stored text that the field types as STRING.
+		add(compareLeaf(pick(rng, stringOps), "v", o.value, spi.Integer, spi.String))
+		add(compareLeaf(pick(rng, stringOps), "v", o.value, spi.ZonedDateTime, spi.String))
+	}
+	for _, s := range []string{"", "2024", "2024-09", "-09", "T", ":11", "Z", "00"} {
+		for _, op := range stringOps {
+			add(compareLeaf(op, "v", s, spi.LocalDate, spi.String))
+		}
 	}
 	for _, path := range append([]string{"absent", "tags[*]"}, nestedPaths...) {
 		for _, op := range presenceOps {
@@ -940,25 +916,37 @@ func pushdownFilters(rng *rand.Rand, anchor spi.EntityMeta) []spi.Filter {
 	return out
 }
 
+func isEquality(op spi.FilterOp) bool {
+	return op == spi.FilterEq || op == spi.FilterNe
+}
+
 func pick[T any](rng *rand.Rand, from []T) T { return from[rng.IntN(len(from))] }
 
-// operandsFor are the operands that read as at least one of the declared types.
+// operandsFor are the operands that have a type on the declared types.
 func operandsFor(from []pushdownOperand, declared []spi.DataType) []pushdownOperand {
 	var out []pushdownOperand
 	for _, o := range from {
-		if o.readsAsAny(declared) {
+		if _, ok := o.typeOn(declared); ok {
 			out = append(out, o)
 		}
 	}
 	return out
 }
 
-// rangeLeaves pairs every operand with a random one, the lower first except in
-// one pair of eight, and with itself.
+// rangeLeaves pairs every operand of an ordered type with a random one of the
+// same type, the lower first except in one pair of eight, and with itself.
 func rangeLeaves(rng *rand.Rand, path string, operands []pushdownOperand, declared []spi.DataType) []spi.Filter {
 	var out []spi.Filter
 	for _, o := range operands {
-		lo, hi := o.value, pick(rng, operands).value
+		typ, ok := o.typeOn(declared)
+		if !ok || !orders(typ) {
+			continue
+		}
+		peers := slices.DeleteFunc(slices.Clone(operands), func(p pushdownOperand) bool {
+			t, ok := p.typeOn(declared)
+			return !ok || !sameType(t, typ)
+		})
+		lo, hi := o.value, pick(rng, peers).value
 		if operandLess(hi, lo) != (rng.IntN(8) == 0) {
 			lo, hi = hi, lo
 		}
@@ -969,15 +957,19 @@ func rangeLeaves(rng *rand.Rand, path string, operands []pushdownOperand, declar
 	return out
 }
 
-// operandLess orders two operands as numbers when both are, else as text.
+// operandLess orders two operands of one type: JSON numbers as numbers, and
+// strings as text.
 func operandLess(a, b any) bool {
-	as, bs := spi.OperandString(a), spi.OperandString(b)
-	an, aErr := spi.ParseDecimal(as)
-	bn, bErr := spi.ParseDecimal(bs)
-	if aErr == nil && bErr == nil {
-		return an.Cmp(bn) < 0
+	an, aNumber := a.(json.Number)
+	bn, bNumber := b.(json.Number)
+	if aNumber && bNumber {
+		ad, aErr := spi.ParseDecimal(string(an))
+		bd, bErr := spi.ParseDecimal(string(bn))
+		if aErr == nil && bErr == nil {
+			return ad.Cmp(bd) < 0
+		}
 	}
-	return as < bs
+	return spi.OperandString(a) < spi.OperandString(b)
 }
 
 // nestedLeaves are the operands of copiedValues, and a value near each, on one
@@ -988,18 +980,22 @@ func nestedLeaves(path string) []spi.Filter {
 		for _, n := range []string{"5", "5.0", "42", "1e400", "1e309"} {
 			out = append(out,
 				compareLeaf(op, path, json.Number(n), spi.UnboundDecimal),
-				compareLeaf(op, path, n, spi.Double),
+				compareLeaf(op, path, json.Number(n), spi.Double),
+				compareLeaf(op, path, json.Number(n), spi.Integer, spi.String),
 				compareLeaf(op, path, n, spi.Integer, spi.String))
 		}
 		for _, s := range []string{"42", "пa", "п", "abc"} {
 			out = append(out, compareLeaf(op, path, s, spi.String))
 		}
-		out = append(out, compareLeaf(op, path, true, spi.Boolean), compareLeaf(op, path, "true", spi.Boolean))
+		out = append(out, compareLeaf(op, path, "true", spi.Boolean, spi.String))
+		if isEquality(op) {
+			out = append(out, compareLeaf(op, path, true, spi.Boolean), compareLeaf(op, path, true, spi.Boolean, spi.String))
+		}
 	}
 	for _, op := range rangeOps {
 		out = append(out,
 			rangeLeaf(op, path, json.Number("4.5"), json.Number("1e401"), spi.UnboundDecimal),
-			rangeLeaf(op, path, "4", "1e500", spi.UnboundDecimal),
+			rangeLeaf(op, path, json.Number("4"), json.Number("1e500"), spi.UnboundDecimal),
 			rangeLeaf(op, path, "4", "р", spi.String))
 	}
 	for _, op := range stringOps {
@@ -1038,7 +1034,7 @@ func metaLeaves(anchor spi.EntityMeta) []spi.Filter {
 		operands := []string{
 			instant(-time.Millisecond), instant(0), instant(time.Millisecond),
 			at.UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano),
-			"2023", "2024-01-01", "2099-01-01",
+			"2023-01-01T00:00:00Z", "2024-01-01T00:00:00+02:00", "2099-01-01T00:00:00Z",
 		}
 		for i, s := range operands {
 			for _, op := range compareOps {
@@ -1050,7 +1046,7 @@ func metaLeaves(anchor spi.EntityMeta) []spi.Filter {
 				}
 			}
 		}
-		out = append(out, metaRangeLeaf(spi.FilterBetween, field, "2001", "2099"),
+		out = append(out, metaRangeLeaf(spi.FilterBetween, field, "2001-01-01T00:00:00Z", "2099-01-01T00:00:00Z"),
 			metaLeaf(spi.FilterIsNull, field, nil), metaLeaf(spi.FilterNotNull, field, nil))
 	}
 	return out
@@ -1152,8 +1148,11 @@ type pushdownFuzzInput struct {
 	other               uint8 // the op of the group's second leaf
 	// a and b are the operand, b the upper bound of a range. The second leaf
 	// has them the other way round.
-	a, b   string
-	quoted bool // send a JSON number or boolean as a string
+	a, b string
+	// quoted sends a string on a field that also declares a string type,
+	// where a and b would otherwise go as the JSON number or boolean they
+	// spell.
+	quoted bool
 }
 
 var (
@@ -1200,7 +1199,7 @@ func pushdownFuzzSeeds() []pushdownFuzzInput {
 		return in
 	}
 	seeds := []pushdownFuzzInput{
-		seed(spi.FilterEq, "v", "42", "", true, spi.Integer),
+		seed(spi.FilterEq, "v", "42", "", false, spi.Integer),
 		seed(spi.FilterGt, "v", "18014398509481986.5", "", false, spi.Long),
 		seed(spi.FilterGte, "v", "9007199254740993", "", false, spi.BigInteger),
 		seed(spi.FilterLt, "v", "1e2000000000", "", false, spi.UnboundInteger),
@@ -1212,15 +1211,15 @@ func pushdownFuzzSeeds() []pushdownFuzzInput {
 		seed(spi.FilterBetweenInclusive, "v", "9", "101", true, spi.Integer, spi.String),
 		seed(spi.FilterEq, "v", "4.2e1", "", false, spi.Long, spi.Double),
 		seed(spi.FilterNe, "v", "abc", "", true, spi.String),
-		seed(spi.FilterGte, "v", "п", "", true, spi.Character),
-		seed(spi.FilterEq, "v", "true", "", true, spi.Boolean),
+		seed(spi.FilterGte, "v", "п", "", true, spi.String),
+		seed(spi.FilterEq, "v", "true", "", false, spi.Boolean),
 		seed(spi.FilterEq, "v", corpusUUID, "", true, spi.UUIDType),
-		seed(spi.FilterEq, "v", corpusTimeUUID, "", true, spi.TimeUUIDType),
 		seed(spi.FilterLte, "v", "2024-01-01T00:00:00Z", "", true, spi.ZonedDateTime, spi.String),
-		seed(spi.FilterGte, "v", "2024-09-09", "", true, spi.Year),
-		seed(spi.FilterLt, "v", "2024-09-09", "", true, spi.YearMonth),
+		seed(spi.FilterStartsWith, "v", "2024-", "", true, spi.LocalDate, spi.String),
+		seed(spi.FilterGte, "v", "2024", "", true, spi.Year),
+		seed(spi.FilterLt, "v", "2024-09", "", true, spi.YearMonth),
 		seed(spi.FilterEq, "v", "2024-09-09", "", true, spi.LocalDate),
-		seed(spi.FilterGt, "v", "2024", "", false, spi.LocalDateTime),
+		seed(spi.FilterGt, "v", "2024-01-01T00:00:00", "", false, spi.LocalDateTime),
 		seed(spi.FilterBetween, "v", "00:00", "23:59", true, spi.LocalTime),
 		seed(spi.FilterGte, "v", "2024-01-01T00:00:00.0005Z", "", true, spi.ZonedDateTime),
 		seed(spi.FilterContains, "v", "a%", "", true, spi.String),
@@ -1236,8 +1235,8 @@ func pushdownFuzzSeeds() []pushdownFuzzInput {
 		seed(spi.FilterEq, "transitionForLatestSave", "shipped", "", true),
 		seed(spi.FilterNotNull, "transactionId", "", "", true),
 		seed(spi.FilterGt, "id", "8", "", true),
-		seed(spi.FilterLt, "creationDate", "2099-01-01", "", true),
-		seed(spi.FilterBetween, "lastUpdateTime", "2001", "2099", true),
+		seed(spi.FilterLt, "creationDate", "2099-01-01T00:00:00Z", "", true),
+		seed(spi.FilterBetween, "lastUpdateTime", "2001-01-01T00:00:00Z", "2099-01-01T00:00:00Z", true),
 	}
 	for shape := range fuzzShapes[1:] {
 		s := seed(spi.FilterGt, "v", "42", "100", false, spi.Integer)
@@ -1272,36 +1271,44 @@ func fuzzPushdownFilter(in pushdownFuzzInput) (spi.Filter, bool) {
 func fuzzLeaf(in pushdownFuzzInput, opIndex uint8, a, b string) (spi.Filter, bool) {
 	op := fuzzOps[int(opIndex)%len(fuzzOps)]
 	field := fuzzFields[int(in.field)%len(fuzzFields)]
+	meta := slices.Contains(spi.MetaFieldNames(), field)
+	// A metadata field holds text only.
+	declared := []spi.DataType{spi.String}
+	if !meta {
+		declared = fuzzDeclared[int(in.declared)%len(fuzzDeclared)]
+	}
 	var operand any
 	switch {
 	case slices.Contains(presenceOps, op):
 	case slices.Contains(rangeOps, op):
-		operand = []any{fuzzOperand(a, in.quoted), fuzzOperand(b, in.quoted)}
+		operand = []any{fuzzOperand(a, in.quoted, declared), fuzzOperand(b, in.quoted, declared)}
 	default:
-		operand = fuzzOperand(a, in.quoted)
+		operand = fuzzOperand(a, in.quoted, declared)
 	}
-	if slices.Contains(spi.MetaFieldNames(), field) {
-		// A string operator is not a supported predicate on an instant.
+	if meta {
+		// A string operator does not apply to an instant: the kernel
+		// refuses it.
 		if spi.IsTemporalMetaField(field) && slices.Contains(stringOps, op) {
 			return spi.Filter{}, false
 		}
 		return metaLeaf(op, field, operand), true
 	}
-	return dataLeaf(op, field, operand, fuzzDeclared[int(in.declared)%len(fuzzDeclared)]), true
+	return dataLeaf(op, field, operand, declared), true
 }
 
-// fuzzOperand is s as the JSON scalar it spells, or as a string.
-func fuzzOperand(s string, quoted bool) any {
-	if quoted {
+// fuzzOperand is s as the operand a request sends to a field of the declared
+// types: the JSON boolean or number s spells where the field declares BOOLEAN
+// or a numeric type, and a string otherwise. quoted sends the string where the
+// field also declares a type a string has.
+func fuzzOperand(s string, quoted bool, declared []spi.DataType) any {
+	if quoted && slices.ContainsFunc(declared, func(t spi.DataType) bool { return !spi.IsNumeric(t) && t != spi.Boolean }) {
 		return s
 	}
-	switch s {
-	case "true":
-		return true
-	case "false":
-		return false
+	if (s == "true" || s == "false") && slices.Contains(declared, spi.Boolean) {
+		return s == "true"
 	}
-	if s != "" && (s[0] == '-' || (s[0] >= '0' && s[0] <= '9')) && json.Valid([]byte(s)) && strings.TrimSpace(s) == s {
+	if s != "" && (s[0] == '-' || (s[0] >= '0' && s[0] <= '9')) && json.Valid([]byte(s)) && strings.TrimSpace(s) == s &&
+		slices.ContainsFunc(declared, spi.IsNumeric) {
 		return json.Number(s)
 	}
 	return s

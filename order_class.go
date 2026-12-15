@@ -6,8 +6,7 @@ import (
 )
 
 // ClassifyType returns the single canonical ordering class for a leaf's
-// declared types, used by the FILTER path ([ConditionToFilter]) to route
-// coercion.
+// declared types.
 //
 // Null members are ignored — a nullable field is still orderable. The
 // remaining members must all map to the same class, otherwise there is no
@@ -73,11 +72,8 @@ func scalarClass(t DataType) (OrderKind, error) {
 		return OrderText, nil
 	case t == LocalDate, t == LocalDateTime, t == LocalTime,
 		t == ZonedDateTime, t == Year, t == YearMonth:
-		// Temporal subtypes compare chronologically (with cross-subtype
-		// resolution), not lexically. Routing them to OrderTemporal makes the
-		// filter path stamp CoerceTemporal for a temporal data field, lighting
-		// up the temporal-aware pushdown, and matches how temporal meta fields
-		// (creationDate/lastUpdateTime) are ordered.
+		// Temporal subtypes compare chronologically, not lexically, as the
+		// temporal meta fields (creationDate/lastUpdateTime) are ordered.
 		return OrderTemporal, nil
 	default: // ByteArray and anything non-scalar
 		return 0, fmt.Errorf("type %s is not sortable", t)

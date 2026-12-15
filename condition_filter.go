@@ -72,29 +72,18 @@ import (
 // is not a working one. A data leaf whose path has no entry gets an empty
 // declared set, and what follows depends on the operator:
 //
-//   - The EIGHT COMPARISON AND ORDERING operators need a declared type to
-//     compare in: EQUALS, NOT_EQUAL, GREATER_THAN, GREATER_OR_EQUAL,
-//     LESS_THAN, LESS_OR_EQUAL, BETWEEN, BETWEEN_INCLUSIVE. [Prepare] rejects
-//     such a leaf, and with it the whole filter, with [ErrUnevaluableLeaf].
-//   - The OTHER EIGHTEEN never read the declared set and evaluate normally.
-//     Presence: IS_NULL, NOT_NULL — decided purely from whether the stored
-//     value is present and non-null (see ExpandLeaf's kindUnary arm, which
-//     returns before declared is read), so they are NOT comparisons despite
-//     the null operand. String and pattern: CONTAINS, NOT_CONTAINS,
-//     STARTS_WITH, NOT_STARTS_WITH, ENDS_WITH, NOT_ENDS_WITH, LIKE,
-//     MATCHES_PATTERN, and the case-insensitive family IEQUALS, INOT_EQUAL,
-//     ICONTAINS, INOT_CONTAINS, ISTARTS_WITH, INOT_STARTS_WITH, IENDS_WITH,
-//     INOT_ENDS_WITH — all handled by ExpandLeaf's kindStringOp arm, which
-//     never reads declared.
+//   - Every operator that takes an operand needs a declared type for the
+//     operand to have: the comparisons, the ranges, and the text and pattern
+//     operators alike. [Prepare] rejects such a leaf, and with it the whole
+//     filter, with [ErrUnevaluableLeaf] wrapping [ErrOperandTypeMismatch].
+//   - The two presence operators, IS_NULL and NOT_NULL, take no operand and
+//     never read the declared set: they are decided purely from whether the
+//     stored value is present and non-null (see ExpandLeaf's kindUnary arm,
+//     which returns before declared is read).
 //
-// The negated and case-insensitive string operators are easy to overlook
-// here: ICONTAINS resembles a comparison but is not one, and it keeps
-// evaluating against a nil declared set exactly as CONTAINS does.
-//
-// So a valid condition is refused as if the caller had sent a bad one, and
-// only when it happens to hold a comparison. A caller that cannot supply
-// declared types should treat that as its own error and refuse the query
-// before translating it.
+// So a valid condition is refused as if the caller had sent a bad one. A
+// caller that cannot supply declared types should treat that as its own error
+// and refuse the query before translating it.
 //
 // Meta leaves are unaffected: their types come from the static meta
 // vocabulary, not from fields, so a nil map does not degrade them at all.
@@ -124,9 +113,7 @@ import (
 // range operand that is not exactly two scalar bounds all fail with an error
 // wrapping [ErrInvalidOperand]. Callers
 // should map that to a client error (400 INVALID_CONDITION), as for
-// [ErrUnknownOperator]. Each would otherwise evaluate to a wrong answer, not
-// an error: a null operand compares as the empty string, so CONTAINS matches
-// every string, and an object compares as its printed form.
+// [ErrUnknownOperator]. None of them is a value a leaf can compare with.
 //
 // # Pattern compilability remains the caller's
 //
@@ -354,7 +341,6 @@ func simpleToFilter(c *predicate.SimpleCondition, fields map[string]FieldDescrip
 		Source:   SourceData,
 		Value:    c.Value,
 		Values:   betweenValues(op, c.Value),
-		Coercion: dataCoercion(key, fields),
 		Declared: fields[key].Types,
 	}, nil
 }
@@ -384,34 +370,14 @@ func betweenValues(op FilterOp, value any) []any {
 	return value.([]any)
 }
 
-// dataCoercion returns CoerceTemporal only if the schema classifies the
-// field's declared type(s) as temporal. A data field discovered as a temporal
-// subtype (content-sniffed ISO-8601 sample values) classifies as
-// [OrderTemporal] via [ClassifyType], so this stamps CoerceTemporal and routes
-// the temporal pushdown path for it. A nil fields map yields CoerceNone.
-func dataCoercion(jsonPath string, fields map[string]FieldDescriptor) FilterCoercion {
-	if fields == nil {
-		return CoerceNone
-	}
-	fd, ok := fields[jsonPath]
-	if !ok {
-		return CoerceNone
-	}
-	if kind, err := ClassifyType(fd.Types); err == nil && kind == OrderTemporal {
-		return CoerceTemporal
-	}
-	return CoerceNone
-}
-
 // lifecycleToFilter translates a LifecycleCondition to a Filter with
 // SourceMeta. The "previousTransition" alias is canonicalized to its
 // storage-vocabulary name "transitionForLatestSave" (see sortableMetaFields —
 // the single source of truth for the meta vocabulary).
 //
-// Coercion is stamped CoerceTemporal for meta fields the vocabulary marks
-// [OrderTemporal] (currently creationDate, lastUpdateTime). Declared is
-// stamped from the same routing since meta fields have fixed types and are
-// NOT drawn from the model fields map: temporal meta leaves declare
+// Declared is stamped from the static meta vocabulary, since meta fields have
+// fixed types and are NOT drawn from the model fields map: the meta fields
+// the vocabulary marks [OrderTemporal] (creationDate, lastUpdateTime) declare
 // [ZonedDateTime], every other meta leaf declares [String]. This is why meta
 // filters keep working with a nil fields map while data filters do not.
 func lifecycleToFilter(c *predicate.LifecycleCondition) (Filter, error) {
@@ -419,10 +385,8 @@ func lifecycleToFilter(c *predicate.LifecycleCondition) (Filter, error) {
 	if field == "previousTransition" {
 		field = "transitionForLatestSave"
 	}
-	co := CoerceNone
 	declared := []DataType{String}
 	if IsTemporalMetaField(field) {
-		co = CoerceTemporal
 		declared = []DataType{ZonedDateTime}
 	}
 	op, ok := LookupOperator(c.OperatorType)
@@ -438,7 +402,6 @@ func lifecycleToFilter(c *predicate.LifecycleCondition) (Filter, error) {
 		Source:   SourceMeta,
 		Value:    c.Value,
 		Values:   betweenValues(op, c.Value),
-		Coercion: co,
 		Declared: declared,
 	}, nil
 }
@@ -532,9 +495,9 @@ func groupToFilter(c *predicate.GroupCondition, fields map[string]FieldDescripto
 // well-formed positional subscript, "$.tags[0]" started reaching the
 // fields-map lookup — both directly, from a caller-written SimpleCondition,
 // and via [DesugarCondition]'s positional leaves — unfolded, that lookup
-// misses, Declared comes back empty, and [Prepare] rejects a comparison or
-// ordering leaf with an empty declared set: a valid condition on a declared
-// field would be refused as unevaluable.
+// misses, Declared comes back empty, and [Prepare] rejects a leaf with an
+// operand and an empty declared set: a valid condition on a declared field
+// would be refused as unevaluable.
 //
 // Only the LOOKUP key is folded. This is never the return value that reaches
 // a caller — [Filter.Path] keeps the caller's positional spelling, and any

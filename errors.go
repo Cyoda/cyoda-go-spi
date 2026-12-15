@@ -3,6 +3,7 @@ package spi
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // ErrNotFound indicates the requested resource does not exist.
@@ -288,8 +289,11 @@ var ErrInvalidFilterPath = errors.New("invalid filter path")
 // ErrUnevaluableLeaf is returned by [Prepare] for a Filter leaf it cannot
 // evaluate: an operand [ValidateOperand] refuses (the error wraps that
 // refusal too, so it also matches [ErrInvalidOperand] and the specific
-// sentinel), an operand that parses into none of the leaf's declared types
-// (including an empty/nil declared set), a SourceData leaf whose Path is
+// sentinel), an operand that has no type on the field or whose operator
+// applies to none of its types (the error wraps an
+// *[OperandTypeMismatchError] too, so it also matches
+// [ErrOperandTypeMismatch]; an empty or NULL-only declared set admits no
+// operand), a SourceData leaf whose Path is
 // empty or falls outside the documented path grammar, a SourceMeta leaf
 // whose Path is empty or is not one of the [MetaFieldNames] (a storage
 // column name such as "entity_id" or "created_at" is not), a pattern operand (LIKE / MATCHES_PATTERN)
@@ -309,13 +313,49 @@ var ErrInvalidFilterPath = errors.New("invalid filter path")
 // safe only in the absence of negation, because a NOT would invert it into
 // matches-everything.
 //
-// The "no declared type" wrapped message names the operand but caps it at
-// [maxEchoedOperandBytes] (see truncateOperand): this is the ONLY
-// documented-normal case here — a field with no declared type on a search
-// request — so it is also the only one reachable with a caller-sized
-// (megabyte-scale) operand; echoing it verbatim would let an ordinary 400
-// blow up to request size, and it is logged again as "cause" by callers.
+// The type-mismatch message names the operand but caps it at
+// [maxEchoedOperandBytes] (see truncateOperand): this is the documented-normal
+// case here — an operand of the wrong type on a search request — so it is
+// reachable with a caller-sized (megabyte-scale) operand; echoing it verbatim
+// would let an ordinary 400 blow up to request size, and it is logged again
+// as "cause" by callers.
 var ErrUnevaluableLeaf = errors.New("unevaluable leaf")
+
+// ErrOperandTypeMismatch is matched by every *[OperandTypeMismatchError]: a
+// leaf operand that has no type on the field, or whose operator applies to
+// none of the types it has there. It is a client error. [ExpandLeaf] returns
+// it, and [Prepare] wraps it in [ErrUnevaluableLeaf].
+var ErrOperandTypeMismatch = errors.New("operand type mismatch")
+
+// OperandTypeMismatchError is the detail of an [ErrOperandTypeMismatch]: the
+// leaf's path, operator, the operand's JSON kind ("number", "string",
+// "boolean"; for a range, the kind of each bound when they differ) and the
+// field's declared types. Operand is the operand as written, for the message,
+// already cut by truncateOperand: Error never echoes more than a bounded part
+// of a caller-sized operand.
+//
+// [ExpandLeaf] leaves Path empty, since it does not know the path; [Prepare]
+// fills it in.
+type OperandTypeMismatchError struct {
+	Path        string
+	Op          FilterOp
+	OperandKind string
+	Operand     string
+	Declared    []DataType
+}
+
+func (e *OperandTypeMismatchError) Error() string {
+	var b strings.Builder
+	b.WriteString(ErrOperandTypeMismatch.Error())
+	if e.Path != "" {
+		fmt.Fprintf(&b, ": path %q", e.Path)
+	}
+	fmt.Fprintf(&b, ": op %q: the %s operand %s has no type among the declared types %v that the operator applies to",
+		e.Op, e.OperandKind, e.Operand, e.Declared)
+	return b.String()
+}
+
+func (e *OperandTypeMismatchError) Unwrap() error { return ErrOperandTypeMismatch }
 
 // ErrArrayClauseTestsNothing is returned for an array clause whose Values
 // holds no non-nil entry. Such a clause would read as an empty AND and match

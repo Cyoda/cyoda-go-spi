@@ -160,6 +160,34 @@ func testSearcherBoundary(tracker *skipTracker) func(*testing.T, Harness) {
 	}
 }
 
+// refusedOperandModel is the model testSearcherPrepareRefusesMismatchedOperands
+// searches. Each run has a tenant of its own, so a fixed name does not collide.
+const refusedOperandModel = "refused-operand"
+
+// testSearcherPrepareRefusesMismatchedOperands holds the kernel and Search to
+// the refusal of an operand that has no type on its field: [spi.Prepare]
+// refuses each of refusedOperandCases with [spi.ErrOperandTypeMismatch], and
+// Search refuses the same filter with that error and returns no row.
+func testSearcherPrepareRefusesMismatchedOperands(t *testing.T, h Harness) {
+	ctx := tenantContext(h.NewTenant())
+	EnsureLockedModel(t, h.Factory, ctx, spi.ModelRef{EntityName: refusedOperandModel, ModelVersion: "1"})
+	es, err := h.Factory.EntityStore(ctx)
+	require.NoError(t, err)
+	for _, c := range refusedOperandCases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := spi.Prepare(c.filter)
+			require.ErrorIs(t, err, spi.ErrOperandTypeMismatch, "Prepare: %s", describeFilter(c.filter))
+			got, err := es.Search(ctx, c.filter, spi.SearchOptions{
+				ModelName:    refusedOperandModel,
+				ModelVersion: "1",
+				Limit:        10,
+			})
+			require.ErrorIs(t, err, spi.ErrOperandTypeMismatch, "Search: %s", describeFilter(c.filter))
+			require.Empty(t, got, "a refused filter must not also return rows")
+		})
+	}
+}
+
 // unskippedCases are the named cases that h does not skip below parent.
 func unskippedCases(h Harness, parent string) []pushdownCase {
 	return slices.DeleteFunc(slices.Clone(namedPushdownCases), func(c pushdownCase) bool {

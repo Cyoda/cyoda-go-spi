@@ -1,6 +1,7 @@
 package spi_test
 
 import (
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
@@ -191,7 +192,7 @@ func TestPreparedFilter_ConcurrentMatch(t *testing.T) {
 			{Op: spi.FilterMatchesRegex, Source: spi.SourceData, Path: "name",
 				Value: "A.*", Declared: []spi.DataType{spi.String}},
 			{Op: spi.FilterGt, Source: spi.SourceData, Path: "qty",
-				Value: "10", Declared: []spi.DataType{spi.Integer}},
+				Value: json.Number("10"), Declared: []spi.DataType{spi.Integer}},
 			{Op: spi.FilterEq, Source: spi.SourceMeta, Path: "state",
 				Value: "active", Declared: []spi.DataType{spi.String}},
 		},
@@ -263,7 +264,7 @@ func TestPreparedFilter_ResolvesByPathSyntax(t *testing.T) {
 
 		// A trailing wildcard is not the array's length.
 		{"wildcard is not length", `{"tags":["red","blue"]}`,
-			spi.Filter{Op: spi.FilterEq, Path: "tags[*]", Source: spi.SourceData, Value: "2", Declared: []spi.DataType{spi.Integer}}, false},
+			spi.Filter{Op: spi.FilterEq, Path: "tags[*]", Source: spi.SourceData, Value: json.Number("2"), Declared: []spi.DataType{spi.Integer}}, false},
 
 		// Vacuity, per path-grammar.md section 5.
 		{"bare NOT_NULL over empty array", `{"a":[]}`,

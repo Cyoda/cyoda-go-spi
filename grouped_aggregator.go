@@ -91,11 +91,12 @@ type GroupedAggregateBucket struct {
 	//
 	// A float64 that is not a finite number (NaN or ±Inf) makes the caller
 	// answer the whole request through its own tally over
-	// EntityStore.Iterate instead of this result. An implementation returns
-	// NaN for a value it cannot compute exactly — for example a running sum
-	// or a square that leaves float64 on the way to a finite result, or one
-	// that falls below float64's normal numbers — and never a finite value
-	// standing in for the true one.
+	// EntityStore.Iterate instead of this result. For a value it cannot
+	// compute exactly — for example a running sum or a square that leaves
+	// float64 on the way to a finite result, or one that falls below
+	// float64's normal numbers — an implementation returns a value that is
+	// not finite, or declines the request with ErrAggregationNotPushdownable,
+	// and never returns a finite value standing in for the true one.
 	//
 	// Carried as any rather than *float64 to leave room for future
 	// non-numeric aggregations (mode, percentile_bucket, etc.) without

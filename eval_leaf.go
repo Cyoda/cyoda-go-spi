@@ -98,7 +98,8 @@ type Expansion struct {
 	family      operandFamily
 	operandType DataType
 	// declared types a stored string at Match time, by the rule that typed
-	// the operand. A copy: the caller's slice is not retained.
+	// the operand; a kindUnary leaf only carries it, for its [LeafView]. A
+	// copy: the caller's slice is not retained.
 	declared []DataType
 
 	// kindCompare: the conditions of the operand's family.
@@ -157,8 +158,8 @@ func truncateOperand(s string) string {
 // string "7" is text and the number 7 is a number.
 //
 // Input contract:
-//   - Unary ops (IS_NULL / NOT_NULL): operand, values and declared are
-//     ignored; the leaf is always admitted.
+//   - Unary ops (IS_NULL / NOT_NULL): operand and values are ignored and
+//     declared decides nothing; the leaf is always admitted.
 //   - Binary ops (the six comparables, all text operators): operand is the
 //     single value; values is ignored.
 //   - Range ops (BETWEEN / BETWEEN_INCLUSIVE): values must hold exactly the two
@@ -190,7 +191,7 @@ func ExpandLeaf(op FilterOp, operand any, values []any, declared []DataType) (Ex
 	}
 	switch kind {
 	case kindUnary:
-		return Expansion{kind: kindUnary, op: op}, nil
+		return Expansion{kind: kindUnary, op: op, declared: slices.Clone(declared)}, nil
 
 	case kindBetween:
 		if err := ValidateOperand(op, values); err != nil {

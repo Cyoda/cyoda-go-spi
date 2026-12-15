@@ -89,20 +89,23 @@ type MetaField struct {
 	Source FieldSource
 	Path   string
 	Kind   OrderKind
+	// Type is the field's one declared type, which a condition on it is
+	// admitted and matched by.
+	Type DataType
 }
 
 // sortableMetaFields is the closed set of meta sort/filter keys (canonical
 // client names from the result envelope). Storage plugins map these to their
 // own physical columns. It is the single source of truth for the meta
-// vocabulary — callers derive temporal routing and field validity from it
-// rather than maintaining separate hardcoded sets.
+// vocabulary — callers derive temporal routing, declared types and field
+// validity from it rather than maintaining separate hardcoded sets.
 var sortableMetaFields = map[string]MetaField{
-	"state":                   {Source: SourceMeta, Path: "state", Kind: OrderText},
-	"creationDate":            {Source: SourceMeta, Path: "creationDate", Kind: OrderTemporal},
-	"lastUpdateTime":          {Source: SourceMeta, Path: "lastUpdateTime", Kind: OrderTemporal},
-	"transitionForLatestSave": {Source: SourceMeta, Path: "transitionForLatestSave", Kind: OrderText},
-	"transactionId":           {Source: SourceMeta, Path: "transactionId", Kind: OrderText},
-	"id":                      {Source: SourceMeta, Path: "id", Kind: OrderText},
+	"state":                   {Source: SourceMeta, Path: "state", Kind: OrderText, Type: String},
+	"creationDate":            {Source: SourceMeta, Path: "creationDate", Kind: OrderTemporal, Type: ZonedDateTime},
+	"lastUpdateTime":          {Source: SourceMeta, Path: "lastUpdateTime", Kind: OrderTemporal, Type: ZonedDateTime},
+	"transitionForLatestSave": {Source: SourceMeta, Path: "transitionForLatestSave", Kind: OrderText, Type: String},
+	"transactionId":           {Source: SourceMeta, Path: "transactionId", Kind: OrderText, Type: UUIDType},
+	"id":                      {Source: SourceMeta, Path: "id", Kind: OrderText, Type: UUIDType},
 }
 
 // ResolveMetaField looks up name in the meta vocabulary. The map-key lookup is

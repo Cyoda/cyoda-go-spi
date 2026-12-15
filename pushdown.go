@@ -58,11 +58,50 @@ const (
 //     a String condition does not match a stored "2024-01-01T00:00:00Z" on a
 //     field that declares ZonedDateTime, which is a ZonedDateTime there.
 //   - A boolean is tested against the Boolean condition in Others.
+//
+// # Which way a query may err
+//
+// A pushed predicate may select too many rows, never too few. One that selects
+// more than the kernel matches is a [LeafSuperset], whose extra rows the
+// re-check drops. One that misses a row is wrong, for no re-check brings the
+// row back. Every Op here is a positive operator or a presence test.
+//
+// A test of the plain stored text on a field that also declares a date or time
+// type ([LeafView.TextAmongDates]) errs the allowed way. It also selects stored
+// dates, which are text to the query language and no String to the kernel. A
+// backend may classify such a leaf LeafExact only if its query excludes every
+// stored string that StringTypeOf types as a date or time; otherwise the leaf
+// is at most LeafSuperset. An EQ test needs nothing more to exclude them: text
+// equal to the operand has the operand's type.
+//
+// For a negative operator (NOT_EQUAL, the NOT_ and the INOT_ forms) the same
+// test errs the forbidden way. The operator matches every present value of
+// another type, so on [ZonedDateTime, String] NOT_CONTAINS "2024" matches the
+// stored "2024-01-01T00:00:00Z", which a test of the plain text leaves out.
+// [PlanPushdown] therefore pushes no negative operator, and no view holds one.
+// A plugin that renders one on its own has to select those date-typed rows as
+// well, and every other present value that is not of the operand's type.
+//
+// # Built-in fields
+//
+// A leaf with Source [SourceMeta] has the type its [MetaField] states. An empty
+// state, transitionForLatestSave or transactionId is an absent value: IS_NULL
+// matches it and nothing else does. A backend that stores it as an empty text
+// reads that text as absent in every leaf, not only in a presence test: it
+// sorts before every other text and starts with the empty operand.
 type LeafView struct {
 	Kind   LeafKind
 	Op     FilterOp
 	Source FieldSource
 	Path   string
+
+	// OperandType is the operand's type on the field: the type that
+	// [StringTypeOf] gives a string, Boolean, or the declared numeric type of a
+	// number. It is String for LeafStringOp, and the zero DataType, which says
+	// nothing, for LeafUnary.
+	OperandType DataType
+	// Declared are the field's declared types ([Filter.Declared]).
+	Declared []DataType
 
 	// LeafCompare. A numeric condition carries its own op, which folding the
 	// operand to a type's whole numbers or range may change. A temporal
@@ -89,7 +128,8 @@ type LeafView struct {
 //   - String: Value is a string, compared in byte order.
 //   - Boolean: Value is a bool, compared with a stored boolean.
 //   - UUIDType: Value is a uuid.UUID, compared with stored text that parses as
-//     a UUID.
+//     a UUID. The built-in id and transactionId hold a UUID in its canonical
+//     form, so there it is also a comparison with the text of Value.String().
 //
 // Boolean and UUIDType have equality only: an ordering op on such an operand
 // is refused.
@@ -119,20 +159,26 @@ type StringRange struct {
 	Lo, Hi string
 }
 
-// ParsesStoredText reports whether the kernel has to parse the stored string
-// to decide this leaf: a data field compared as a temporal or a UUID.
-// Several spellings denote one such value, so a comparison over the stored
-// text can miss rows.
+// ParsesStoredText reports whether the leaf compares the value a stored string
+// denotes, and not its text: a data field compared as a date, a time or a UUID.
+// Several spellings denote one such value, so a test of the stored text can
+// miss rows and is not even a [LeafSuperset]. It is false for a built-in field,
+// whose store holds a date as a date and a UUID in one spelling.
+//
+// [LeafView.TextAmongDates] is the opposite case: there the leaf compares text,
+// and a test of the stored text can only select too many rows. At most one of
+// the two is true.
 func (l LeafView) ParsesStoredText() bool {
-	if l.Source != SourceData {
-		return false
-	}
-	if len(l.Temporal) > 0 || len(l.TemporalRanges) > 0 {
-		return true
-	}
-	return slices.ContainsFunc(l.Others, func(c OtherCondition) bool {
-		return c.Type == UUIDType
-	})
+	return l.Source == SourceData && (l.OperandType == UUIDType || isTemporalSubtype(l.OperandType))
+}
+
+// TextAmongDates reports whether the leaf compares text (a text operator, or an
+// operand of type String) on a field that also declares a date or time type. It
+// applies only to the stored strings [StringTypeOf] types as String, and a test
+// of the plain stored text also selects stored dates: see "Which way a query
+// may err" on [LeafView] for the class such a leaf may have.
+func (l LeafView) TextAmongDates() bool {
+	return l.OperandType == String && slices.ContainsFunc(l.Declared, isTemporalSubtype)
 }
 
 // PushNode is one node of a pushed predicate: a FilterAnd or FilterOr group
@@ -165,9 +211,11 @@ type Pushdown struct {
 // by some query language. Never pushed, and not asked about, are:
 //
 //   - an op other than EQ, GT, GTE, LT, LTE, CONTAINS, STARTS_WITH, ENDS_WITH,
-//     IS_NULL, NOT_NULL, BETWEEN and BETWEEN_INCLUSIVE;
-//   - a path with a [*] subscript, which holds when some element does;
-//   - a string op on a temporal meta field, which has no stored text.
+//     IS_NULL, NOT_NULL, BETWEEN and BETWEEN_INCLUSIVE. Every negative
+//     operator is among these: it matches each present value of another type
+//     than the operand's, and a query that misses one loses the row for good
+//     (see [LeafView]);
+//   - a path with a [*] subscript, which holds when some element does.
 //
 // An AND pushes the children it can. An OR is pushed only whole: a child left
 // out would drop the rows only that child matches. A NOT is never pushed:
@@ -275,12 +323,9 @@ func pushGroupOf(op FilterOp, children []PushNode) *PushNode {
 func isPushableLeaf(n *preparedNode) bool {
 	switch n.op {
 	case FilterEq, FilterGt, FilterGte, FilterLt, FilterLte,
+		FilterContains, FilterStartsWith, FilterEndsWith,
 		FilterIsNull, FilterNotNull,
 		FilterBetween, FilterBetweenInclusive:
-	case FilterContains, FilterStartsWith, FilterEndsWith:
-		if n.source == SourceMeta && IsTemporalMetaField(n.path) {
-			return false
-		}
 	default:
 		return false
 	}
@@ -296,7 +341,10 @@ func isPushableLeaf(n *preparedNode) bool {
 
 // viewOf copies n's expansion into a view.
 func viewOf(n *preparedNode) LeafView {
-	v := LeafView{Op: n.op, Source: n.source, Path: n.path}
+	v := LeafView{
+		Op: n.op, Source: n.source, Path: n.path,
+		OperandType: n.exp.operandType, Declared: slices.Clone(n.exp.declared),
+	}
 	switch n.exp.kind {
 	case kindUnary:
 		v.Kind = LeafUnary

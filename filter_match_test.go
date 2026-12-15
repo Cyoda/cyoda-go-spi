@@ -299,33 +299,37 @@ func TestPrepare_NestedAndOr(t *testing.T) {
 	}
 }
 
-func TestPrepare_MetaOtherFields(t *testing.T) {
-	metaVal := spi.EntityMeta{
-		ID:               "ent-1",
-		State:            "available",
-		Version:          7,
-		CreationDate:     time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC),
-		LastModifiedDate: time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC),
-		ChangeType:       "UPDATED",
+// TestMeta_EmptyIsAbsent: an empty transaction id, state or transition is an
+// absent value, not an empty string. IS_NULL finds it, and no operator with an
+// operand matches it, a negative one included.
+func TestMeta_EmptyIsAbsent(t *testing.T) {
+	const id = "7d444840-9dc0-11d1-b245-5ffdce74fad2"
+	set := spi.EntityMeta{ID: id, State: "s", TransactionID: id, TransitionForLatestSave: "s"}
+	empty := spi.EntityMeta{ID: id}
+	text, uuids := []spi.DataType{spi.String}, []spi.DataType{spi.UUIDType}
+	check := func(op spi.FilterOp, path string, value any, declared []spi.DataType, onSet, onEmpty bool) {
+		t.Helper()
+		p := mustPrepare(t, spi.Filter{Op: op, Source: spi.SourceMeta, Path: path, Value: value, Declared: declared})
+		if got := p.Match(nil, set); got != onSet {
+			t.Errorf("%s %s %v on a set field = %v, want %v", path, op, value, got, onSet)
+		}
+		if got := p.Match(nil, empty); got != onEmpty {
+			t.Errorf("%s %s %v on an empty field = %v, want %v", path, op, value, got, onEmpty)
+		}
 	}
-
-	cases := []struct {
-		name string
-		path string
-		val  any
-		want bool
-	}{
-		{"id match", "id", "ent-1", true},
-		{"id miss", "id", "ent-2", false},
+	for _, path := range []string{"state", "transitionForLatestSave"} {
+		check(spi.FilterIsNull, path, nil, text, false, true)
+		check(spi.FilterNotNull, path, nil, text, true, false)
+		check(spi.FilterNe, path, "x", text, true, false)
+		check(spi.FilterNotContains, path, "x", text, true, false)
+		check(spi.FilterLt, path, "x", text, true, false)
+		check(spi.FilterStartsWith, path, "", text, true, false)
+		check(spi.FilterEq, path, "", text, false, false)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			f := spi.Filter{Op: spi.FilterEq, Path: tc.path, Source: spi.SourceMeta, Value: tc.val, Declared: []spi.DataType{spi.String}}
-			if got := mustPrepare(t, f).Match(nil, metaVal); got != tc.want {
-				t.Fatalf("path=%s: got %v want %v", tc.path, got, tc.want)
-			}
-		})
-	}
+	check(spi.FilterIsNull, "transactionId", nil, uuids, false, true)
+	check(spi.FilterNotNull, "transactionId", nil, uuids, true, false)
+	check(spi.FilterNe, "transactionId", "550e8400-e29b-41d4-a716-446655440000", uuids, true, false)
+	check(spi.FilterEq, "transactionId", id, uuids, true, false)
 }
 
 func TestPrepare_EmptyAndGroupIsTrue(t *testing.T) {

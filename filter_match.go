@@ -17,22 +17,29 @@ import (
 // metaGjsonResult bridges a SourceMeta value into a gjson.Result so the kernel
 // classifies it uniformly with data values. It reuses extractFilterMetaValue for
 // the canonical meta keyset, then JSON-encodes the value and parses it: a meta
-// string becomes a gjson String, a numeric meta a gjson Number, and a time.Time
-// an RFC3339 String the kernel's temporal branch parses (the domain stamps
-// Declared=[ZonedDateTime] for temporal meta leaves).
+// string becomes a gjson String, and a time.Time an RFC3339 String. The kernel
+// reads either by the field's declared type ([MetaField].Type).
 //
-// An absent meta path — or a present-but-unset zero time.Time — yields a
-// non-existent Result so the kernel treats it as absent/null (IS_NULL true;
-// every binary op, negatives included, a non-match). The zero-time exclusion
-// preserves the invariant that an unset creationDate/lastUpdateTime is "no
-// value", not a comparable ~year-1 instant.
+// An absent meta path, an empty string and an unset zero time.Time yield a
+// non-existent Result, so the kernel treats them as absent/null (IS_NULL true;
+// every binary op, negatives included, a non-match). transactionId is empty for
+// a write outside a transaction, and state and transitionForLatestSave may be
+// empty; id never is. None of these is text to compare, as an unset
+// creationDate or lastUpdateTime is not a comparable ~year-1 instant.
 func metaGjsonResult(path string, meta EntityMeta) (gjson.Result, bool) {
 	v, found := extractFilterMetaValue(path, meta)
 	if !found || v == nil {
 		return gjson.Result{}, false
 	}
-	if t, ok := v.(time.Time); ok && t.IsZero() {
-		return gjson.Result{}, false
+	switch x := v.(type) {
+	case string:
+		if x == "" {
+			return gjson.Result{}, false
+		}
+	case time.Time:
+		if x.IsZero() {
+			return gjson.Result{}, false
+		}
 	}
 	b, err := json.Marshal(v)
 	if err != nil {

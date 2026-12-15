@@ -161,9 +161,11 @@ type Filter struct {
 	Values []any
 
 	Children []Filter
-	// Declared holds the leaf field's declared model DataTypes, stamped by the
-	// domain layer from the model schema. The kernel admits the operand and
-	// types the stored values by them (see [ExpandLeaf]): a leaf with an
-	// operand on a field with no declared type, or NULL only, is refused.
+	// Declared holds the leaf field's declared DataTypes: those of the model
+	// schema for a data field, and for a meta field its one [MetaField].Type,
+	// whatever the model says. [ConditionToFilter] stamps both. The kernel
+	// admits the operand and types the stored values by them (see
+	// [ExpandLeaf]): a leaf with an operand on a field with no declared type,
+	// or NULL only, is refused.
 	Declared []DataType
 }

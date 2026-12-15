@@ -79,19 +79,6 @@ func TestPlanPushdown(t *testing.T) {
 		{name: "wildcard path below another hop", filter: pushLeaf(FilterIsNull, "items[0].tags[*].name", nil), recheck: true},
 		{name: "positional subscript", filter: pushLeaf(FilterEq, "tags[0]", "x"), pushed: "eq:tags[0]"},
 		{
-			// A caller that declares String on a temporal meta field gets the
-			// text operator admitted; the field has no stored text, so the
-			// leaf is never pushed.
-			name:    "CONTAINS on creationDate declared String",
-			filter:  Filter{Op: FilterContains, Source: SourceMeta, Path: "creationDate", Value: "2024", Declared: []DataType{String}},
-			recheck: true,
-		},
-		{
-			name:    "STARTS_WITH on lastUpdateTime declared String",
-			filter:  Filter{Op: FilterStartsWith, Source: SourceMeta, Path: "lastUpdateTime", Value: "2024", Declared: []DataType{String}},
-			recheck: true,
-		},
-		{
 			name:   "NOT_NULL on creationDate",
 			filter: Filter{Op: FilterNotNull, Source: SourceMeta, Path: "creationDate", Declared: []DataType{ZonedDateTime}},
 			pushed: "not_null:creationDate",
@@ -432,6 +419,8 @@ func TestLeafView_ParsesStoredText(t *testing.T) {
 		{"plain string on a uuid or string field", dataLeaf(FilterEq, "abc", UUIDType, String), false},
 		{"number", dataLeaf(FilterEq, json.Number("1"), Integer), false},
 		{"presence of a temporal field", dataLeaf(FilterNotNull, nil, LocalDate), false},
+		{"text operator on a date or string field", dataLeaf(FilterContains, "2024", LocalDate, String), false},
+		{"meta uuid", Filter{Op: FilterEq, Source: SourceMeta, Path: "id", Value: id, Declared: []DataType{UUIDType}}, false},
 		{"meta temporal", Filter{Op: FilterGt, Source: SourceMeta, Path: "creationDate", Value: "2024-01-01T00:00:00Z", Declared: []DataType{ZonedDateTime}}, false},
 	}
 	for _, tc := range cases {
@@ -440,6 +429,111 @@ func TestLeafView_ParsesStoredText(t *testing.T) {
 				t.Errorf("ParsesStoredText = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// The view carries the operand's type and the field's declared types, for
+// every kind of leaf.
+func TestLeafView_OperandTypeAndDeclared(t *testing.T) {
+	const id = "7d444840-9dc0-11d1-b245-5ffdce74fad2"
+	for _, tc := range []struct {
+		name   string
+		filter Filter
+		want   DataType
+	}{
+		{"number", dataLeaf(FilterEq, json.Number("1"), Long, String), Long},
+		{"boolean", dataLeaf(FilterEq, true, Boolean, String), Boolean},
+		{"text", dataLeaf(FilterGt, "abc", ZonedDateTime, String), String},
+		{"date", dataLeaf(FilterGt, "2024-01-01", LocalDate, String), LocalDate},
+		{"uuid", dataLeaf(FilterEq, id, UUIDType), UUIDType},
+		{"number range", rangeLeaf(FilterBetween, json.Number("1"), json.Number("2"), Long, String), Long},
+		{"text range", rangeLeaf(FilterBetween, "a", "b", Long, String), String},
+		{"date range", rangeLeaf(FilterBetween, "2024-01-01", "2024-01-02", LocalDate, String), LocalDate},
+		{"text operator", dataLeaf(FilterContains, "2024-01-01", LocalDate, String), String},
+		{"presence", dataLeaf(FilterNotNull, nil, LocalDate, String), 0},
+	} {
+		v := planLeaf(t, tc.filter)
+		if v.OperandType != tc.want {
+			t.Errorf("%s: OperandType = %s, want %s", tc.name, v.OperandType, tc.want)
+		}
+		if !reflect.DeepEqual(v.Declared, tc.filter.Declared) {
+			t.Errorf("%s: Declared = %v, want %v", tc.name, v.Declared, tc.filter.Declared)
+		}
+	}
+}
+
+func TestLeafView_TextAmongDates(t *testing.T) {
+	cases := []struct {
+		name   string
+		filter Filter
+		want   bool
+	}{
+		{"text operator beside a date-time type", dataLeaf(FilterContains, "2024", ZonedDateTime, String), true},
+		{"text operator with a date-shaped fragment", dataLeaf(FilterStartsWith, "2024-01-01", LocalDate, String), true},
+		{"plain text beside a date-time type", dataLeaf(FilterEq, "abc", ZonedDateTime, String), true},
+		{"plain text beside a year type", dataLeaf(FilterLt, "abc", Year, String), true},
+		{"text range beside a time type", rangeLeaf(FilterBetween, "a", "b", LocalTime, String), true},
+		{"instant beside String", dataLeaf(FilterEq, "2024-01-01T00:00:00Z", ZonedDateTime, String), false},
+		{"date range beside String", rangeLeaf(FilterBetween, "2024-01-01", "2024-01-02", LocalDate, String), false},
+		{"presence", dataLeaf(FilterNotNull, nil, ZonedDateTime, String), false},
+		{"number beside dates and text", dataLeaf(FilterEq, json.Number("1"), Integer, LocalDate, String), false},
+		{"text operator on text only", dataLeaf(FilterContains, "2024", String), false},
+		{"plain text beside a number type", dataLeaf(FilterEq, "abc", Integer, String), false},
+		{"text operator on state", Filter{Op: FilterContains, Source: SourceMeta, Path: "state", Value: "x", Declared: []DataType{String}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := planLeaf(t, tc.filter)
+			if got := v.TextAmongDates(); got != tc.want {
+				t.Errorf("TextAmongDates = %v, want %v", got, tc.want)
+			}
+			if tc.want && v.ParsesStoredText() {
+				t.Error("ParsesStoredText is true as well: the two state opposite errors of a text comparison")
+			}
+		})
+	}
+}
+
+// A test on the plain stored text errs in opposite directions for the two
+// polarities on a field of dates and text. CONTAINS also selects a date-time
+// whose text holds the operand, which the re-check drops. NOT_CONTAINS would
+// lose that date-time, which the kernel matches because a date-time is not
+// text, and no re-check brings a lost row back. So a negative operator is never
+// handed to the classifier, also where it would call everything exact.
+func TestPlanPushdown_NegativeTextAmongDatesIsNotPushed(t *testing.T) {
+	const instant, text = `{"n":"2024-01-01T00:00:00Z"}`, `{"n":"2024x"}`
+	positive := dataLeaf(FilterContains, "2024", ZonedDateTime, String)
+	plan, err := PlanPushdown(positive, func(LeafView) LeafClass { return LeafSuperset })
+	if err != nil {
+		t.Fatalf("PlanPushdown: %v", err)
+	}
+	if plan.Pushed == nil || plan.Residual == nil {
+		t.Fatalf("plan = %+v, want CONTAINS pushed and re-checked", plan)
+	}
+	if plan.Residual.Match([]byte(instant), EntityMeta{}) || !plan.Residual.Match([]byte(text), EntityMeta{}) {
+		t.Error("the re-check of CONTAINS must drop the date-time and keep the text")
+	}
+
+	for _, op := range []FilterOp{FilterNe, FilterINe,
+		FilterNotContains, FilterINotContains, FilterNotStartsWith, FilterINotStartsWith, FilterNotEndsWith, FilterINotEndsWith} {
+		leaf := dataLeaf(op, "2024", ZonedDateTime, String)
+		for _, f := range []Filter{leaf, pushGroup(FilterAnd, positive, leaf), pushGroup(FilterOr, positive, leaf)} {
+			plan, err := PlanPushdown(f, func(l LeafView) LeafClass {
+				if l.Op == op {
+					t.Errorf("%s: the classifier is asked about a negative operator", op)
+				}
+				return LeafExact
+			})
+			if err != nil {
+				t.Fatalf("%s: PlanPushdown: %v", op, err)
+			}
+			if plan.Residual == nil {
+				t.Errorf("%s: a filter with a negative leaf has no residual", op)
+			}
+		}
+		if !mustPrepare(t, leaf).Match([]byte(instant), EntityMeta{}) {
+			t.Errorf("%s: the kernel does not match a date-time, which is not text", op)
+		}
 	}
 }
 
@@ -463,6 +557,8 @@ func TestPlanPushdown_ViewIsACopy(t *testing.T) {
 			func(v *LeafView) { v.NumericRange.Types[0] = String; v.NumericRange.Hi = Decimal{} }},
 		{"temporal range", rangeLeaf(FilterBetweenInclusive, "2024-01-01", "2024-01-02", LocalDate), `{"n":"2024-01-01"}`,
 			func(v *LeafView) { v.TemporalRanges[0] = TemporalRange{} }},
+		{"declared types", dataLeaf(FilterEq, "x", LocalDate, String), `{"n":"x"}`,
+			func(v *LeafView) { v.Declared[1] = Integer }},
 		{"string range", rangeLeaf(FilterBetween, "a", "c", String), `{"n":"b"}`,
 			func(v *LeafView) { *v.StringRange = StringRange{} }},
 	}

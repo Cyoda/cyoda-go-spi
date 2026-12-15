@@ -508,18 +508,23 @@ func pushdownModel(t testing.TB, h PushdownHarness) spi.ModelRef {
 	return model
 }
 
-// savePushdownDocs saves docs in one transaction and returns their rows,
-// still without metadata.
+// savePushdownDocs saves docs in one transaction, and then those that are to
+// have no transaction id outside one. It returns their rows, still without
+// metadata.
 func savePushdownDocs(t testing.TB, h PushdownHarness, model spi.ModelRef, docs []pushdownDoc) []pushdownRow {
 	t.Helper()
 	rows := make([]pushdownRow, len(docs))
-	withTx(t, Harness{Factory: h.Factory}, h.Ctx, func(txCtx spiCtx) {
-		store, err := h.Factory.EntityStore(txCtx)
+	save := func(ctx context.Context, outsideTx bool) {
+		store, err := h.Factory.EntityStore(ctx)
 		require.NoError(t, err)
 		for i, d := range docs {
-			rows[i] = savePushdownDoc(t, txCtx, store, model, newID(), d)
+			if d.outsideTx == outsideTx {
+				rows[i] = savePushdownDoc(t, ctx, store, model, newID(), d)
+			}
 		}
-	})
+	}
+	withTx(t, Harness{Factory: h.Factory}, h.Ctx, func(txCtx spiCtx) { save(txCtx, false) })
+	save(h.Ctx, true)
 	return rows
 }
 

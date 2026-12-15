@@ -20,10 +20,13 @@ func newTestView(docs []pushdownDoc) *pushdownView {
 	at := time.Date(2024, 6, 1, 12, 0, 0, 123456000, time.UTC)
 	rows := make([]pushdownRow, len(docs))
 	for i, d := range docs {
-		id := newID()
+		id, txID := newID(), corpusTimeUUID
+		if d.outsideTx {
+			txID = ""
+		}
 		rows[i] = pushdownRow{id: id, doc: d, data: d.data(), meta: spi.EntityMeta{
 			ID: id, State: d.state, TransitionForLatestSave: d.transition,
-			TransactionID: "11111111-1111-1111-1111-111111111111",
+			TransactionID: txID,
 			CreationDate:  at, LastModifiedDate: at,
 		}}
 	}

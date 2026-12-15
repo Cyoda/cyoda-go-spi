@@ -375,19 +375,20 @@ func betweenValues(op FilterOp, value any) []any {
 // storage-vocabulary name "transitionForLatestSave" (see sortableMetaFields —
 // the single source of truth for the meta vocabulary).
 //
-// Declared is stamped from the static meta vocabulary, since meta fields have
-// fixed types and are NOT drawn from the model fields map: the meta fields
-// the vocabulary marks [OrderTemporal] (creationDate, lastUpdateTime) declare
-// [ZonedDateTime], every other meta leaf declares [String]. This is why meta
-// filters keep working with a nil fields map while data filters do not.
+// Declared is the one type the vocabulary gives the field ([MetaField].Type),
+// not drawn from the model fields map: UUIDType for id and transactionId,
+// ZonedDateTime for creationDate and lastUpdateTime, String for state and
+// transitionForLatestSave. This is why meta filters keep working with a nil
+// fields map while data filters do not. A name outside the vocabulary gets no
+// type; [Prepare] refuses it by its path.
 func lifecycleToFilter(c *predicate.LifecycleCondition) (Filter, error) {
 	field := c.Field
 	if field == "previousTransition" {
 		field = "transitionForLatestSave"
 	}
-	declared := []DataType{String}
-	if IsTemporalMetaField(field) {
-		declared = []DataType{ZonedDateTime}
+	var declared []DataType
+	if mf, ok := ResolveMetaField(field); ok {
+		declared = []DataType{mf.Type}
 	}
 	op, ok := LookupOperator(c.OperatorType)
 	if !ok {

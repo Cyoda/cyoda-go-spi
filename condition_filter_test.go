@@ -1,6 +1,7 @@
 package spi_test
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -930,34 +931,81 @@ func TestConditionToFilter_DataLeaf_DeclaredNilWhenUnresolvable(t *testing.T) {
 	}
 }
 
-// TestConditionToFilter_LifecycleTemporalMeta_StampsDeclaredZonedDateTime
-// verifies that a lifecycle condition on a temporal meta field (creationDate)
-// stamps Filter.Declared = [ZonedDateTime] — the fixed declared type for
-// temporal meta leaves, by the IsTemporalMetaField routing.
-func TestConditionToFilter_LifecycleTemporalMeta_StampsDeclaredZonedDateTime(t *testing.T) {
-	c := &predicate.LifecycleCondition{Field: "creationDate", OperatorType: "GREATER_THAN", Value: "2021-01-01T00:00:00Z"}
-	f, err := spi.ConditionToFilter(c, nil)
-	if err != nil {
-		t.Fatal(err)
+// TestConditionToFilter_Lifecycle_StampsDeclared: a built-in field has one
+// fixed type, whatever the model declares.
+func TestConditionToFilter_Lifecycle_StampsDeclared(t *testing.T) {
+	want := map[string]spi.DataType{
+		"id":                      spi.UUIDType,
+		"transactionId":           spi.UUIDType,
+		"state":                   spi.String,
+		"transitionForLatestSave": spi.String,
+		"previousTransition":      spi.String,
+		"creationDate":            spi.ZonedDateTime,
+		"lastUpdateTime":          spi.ZonedDateTime,
 	}
-	want := []spi.DataType{spi.ZonedDateTime}
-	if !reflect.DeepEqual(f.Declared, want) {
-		t.Errorf("Declared = %v, want %v", f.Declared, want)
+	for _, field := range spi.MetaFieldNames() {
+		if _, ok := want[field]; !ok {
+			t.Errorf("the built-in field %s has no row here", field)
+		}
+	}
+	for field, typ := range want {
+		f, err := spi.ConditionToFilter(&predicate.LifecycleCondition{Field: field, OperatorType: "NOT_NULL"}, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", field, err)
+		}
+		if !reflect.DeepEqual(f.Declared, []spi.DataType{typ}) {
+			t.Errorf("%s: Declared = %v, want [%s]", field, f.Declared, typ)
+		}
 	}
 }
 
-// TestConditionToFilter_LifecycleStringMeta_StampsDeclaredString verifies
-// that a lifecycle condition on a non-temporal meta field (state) stamps
-// Filter.Declared = [String].
-func TestConditionToFilter_LifecycleStringMeta_StampsDeclaredString(t *testing.T) {
-	c := &predicate.LifecycleCondition{Field: "state", OperatorType: "EQUALS", Value: "ACTIVE"}
-	f, err := spi.ConditionToFilter(c, nil)
-	if err != nil {
-		t.Fatal(err)
+// TestLifecycle_TypedMetaFields: a condition on a built-in field is admitted
+// and matched by the field's type, as one on a data field is.
+func TestLifecycle_TypedMetaFields(t *testing.T) {
+	const id = "7d444840-9dc0-11d1-b245-5ffdce74fad2"
+	leaf := func(field, op string, value any) spi.Filter {
+		t.Helper()
+		f, err := spi.ConditionToFilter(&predicate.LifecycleCondition{Field: field, OperatorType: op, Value: value}, nil)
+		if err != nil {
+			t.Fatalf("ConditionToFilter: %v", err)
+		}
+		return f
 	}
-	want := []spi.DataType{spi.String}
-	if !reflect.DeepEqual(f.Declared, want) {
-		t.Errorf("Declared = %v, want %v", f.Declared, want)
+
+	for _, c := range []struct {
+		field, op string
+		value     any
+	}{
+		{"state", "EQUALS", json.Number("5")},
+		{"previousTransition", "EQUALS", true},
+		{"id", "STARTS_WITH", "ab"},
+		{"id", "EQUALS", "abc"},
+		{"id", "GREATER_THAN", id},
+		{"transactionId", "CONTAINS", "7d44"},
+		{"transactionId", "BETWEEN", []any{id, id}},
+		{"creationDate", "LESS_THAN", "2024"},
+		{"lastUpdateTime", "CONTAINS", "2024"},
+	} {
+		if _, err := spi.Prepare(leaf(c.field, c.op, c.value)); !errors.Is(err, spi.ErrOperandTypeMismatch) {
+			t.Errorf("%s %s %v: err = %v, want ErrOperandTypeMismatch", c.field, c.op, c.value, err)
+		}
+	}
+
+	meta := spi.EntityMeta{ID: id, TransactionID: id}
+	for _, field := range []string{"id", "transactionId"} {
+		for _, c := range []struct {
+			op, value string
+			want      bool
+		}{
+			{"EQUALS", id, true},
+			{"EQUALS", strings.ToUpper(id), true},
+			{"NOT_EQUAL", strings.ToUpper(id), false},
+			{"NOT_EQUAL", "550e8400-e29b-41d4-a716-446655440000", true},
+		} {
+			if got := mustPrepare(t, leaf(field, c.op, c.value)).Match(nil, meta); got != c.want {
+				t.Errorf("%s %s %s = %v, want %v", field, c.op, c.value, got, c.want)
+			}
+		}
 	}
 }
 

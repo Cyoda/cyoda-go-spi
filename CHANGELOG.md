@@ -68,6 +68,27 @@ MAINTAINING.md.
   data path has Kind `OrderTemporal`; a backend whose `ORDER BY` cannot render
   this order exactly sorts the whole matched set with `LessByOrder` before it
   pages.
+- **Built-in fields typed; empty built-ins are absent; `LeafView` carries
+  `OperandType`/`Declared`** (notified: cyoda/cyoda-go-cassandra#126).
+  `ConditionToFilter` declares `id` and `transactionId` as `UUID` (they were
+  `STRING`), as `MetaField.Type` states for each built-in field: they compare
+  by value, so another spelling of the same UUID is equal, and a text
+  operator, an ordering, a range or an operand that is no UUID is refused with
+  `ErrOperandTypeMismatch`. An empty `state`, `transitionForLatestSave` or
+  `transactionId` is an absent value: `IS_NULL` matches it, so
+  `transactionId IS_NULL` selects the writes outside a transaction, and no
+  operator with an operand does, a negative one included. `LeafView` has
+  `OperandType`, `Declared` and `TextAmongDates`, which reports a text
+  comparison on a field that also declares a date or time type: a test of the
+  plain stored text also selects stored dates there, so such a leaf is at most
+  `LeafSuperset` unless the query excludes them. `PlanPushdown` still hands no
+  negative operator to the classifier. It no longer holds back a text operator
+  on `creationDate` or `lastUpdateTime`, which `Prepare` refuses on a filter
+  that `ConditionToFilter` builds. The `Searcher/Boundary` cases
+  `MixedTextAndDates`, `EmptyTransactionId` and `EmptyState` are new.
+  Migration: render the `UUID` condition on `id` and `transactionId` as its
+  canonical text, read an empty text in those columns as absent in every
+  predicate, and classify by `TextAmongDates`.
 - **`NumericFloat` is removed.** It had no caller (notified:
   cyoda/cyoda-go-cassandra#126). Migration: use `JSONNumberFloat64` or a
   type switch.
@@ -115,9 +136,9 @@ MAINTAINING.md.
   text, year and date operands on a field of both, date-time and string
   operands on a field of both, string operators on a field of dates and text,
   an empty suffix, other spellings of a UUID, date-times that differ below a
-  millisecond, a `[0]` position on a value that is no array, and text
-  operands that hold U+0000 on a data field and on `state`. Breaking because
-  the cases fail on an implementor whose pushed predicate loses such a row
+  millisecond, a `[0]` position on a value that is no array, text operands
+  that hold U+0000 on a data field and on `state`, and an empty `state` and
+  `transactionId`. Breaking because the cases fail on an implementor whose pushed predicate loses such a row
   (notified: cyoda/cyoda-go-cassandra#126). Migration: push only a predicate
   that selects every row the kernel matches (`PlanPushdown`), and re-check the
   rest.

@@ -155,6 +155,9 @@ type pushdownDoc struct {
 	state string
 	// transition is the entity's TransitionForLatestSave.
 	transition string
+	// outsideTx saves the entity outside a transaction, so that it has no
+	// transaction id.
+	outsideTx bool
 }
 
 func (d pushdownDoc) data() []byte {
@@ -227,7 +230,7 @@ func pushdownDocs() []pushdownDoc {
 	}
 	for _, c := range namedPushdownCases {
 		for _, raw := range c.stored {
-			d := pushdownDoc{path: "v", raw: raw}
+			d := pushdownDoc{path: "v", raw: raw, outsideTx: slices.Contains(c.outsideTx, raw)}
 			if raw != longLiteral && !slices.Contains(docs, d) {
 				docs = append(docs, d)
 			}
@@ -390,7 +393,10 @@ type pushdownCase struct {
 	// states are the entity states of the stored values, in their order;
 	// every state is "available" when states is nil.
 	states []string
-	checks []pushdownCheck
+	// outsideTx are the stored values saved outside a transaction, which have
+	// no transaction id.
+	outsideTx []string
+	checks    []pushdownCheck
 }
 
 // pushdownCheck is one filter and the stored values it selects, written by
@@ -554,6 +560,47 @@ var namedPushdownCases = []pushdownCase{
 		},
 	},
 	{
+		// On a field of instants and text, text is compared with the stored
+		// text only. A test of the plain stored text also finds the instant
+		// under CONTAINS and GREATER_THAN, and loses it under NOT_CONTAINS: an
+		// instant is not text, so it matches although its text holds "2024".
+		name:   "MixedTextAndDates",
+		stored: []string{`"2024-01-01T00:00:00Z"`, `"2024x"`},
+		checks: []pushdownCheck{
+			{compareLeaf(spi.FilterEq, "MixedTextAndDates", "2024x", spi.ZonedDateTime, spi.String), []string{`"2024x"`}},
+			{compareLeaf(spi.FilterContains, "MixedTextAndDates", "2024", spi.ZonedDateTime, spi.String), []string{`"2024x"`}},
+			{compareLeaf(spi.FilterGt, "MixedTextAndDates", "2", spi.ZonedDateTime, spi.String), []string{`"2024x"`}},
+			{compareLeaf(spi.FilterNotContains, "MixedTextAndDates", "2024", spi.ZonedDateTime, spi.String), []string{`"2024-01-01T00:00:00Z"`}},
+		},
+	},
+	{
+		// A write outside a transaction has no transaction id: the field is
+		// absent there, not an empty text, so a negative operator does not
+		// match it either.
+		name:      "EmptyTransactionId",
+		stored:    []string{`"inside"`, `"outside"`},
+		outsideTx: []string{`"outside"`},
+		checks: []pushdownCheck{
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "EmptyTransactionId"), metaLeaf(spi.FilterIsNull, "transactionId", nil)), []string{`"outside"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "EmptyTransactionId"), metaLeaf(spi.FilterNotNull, "transactionId", nil)), []string{`"inside"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "EmptyTransactionId"), metaLeaf(spi.FilterNe, "transactionId", otherUUID)), []string{`"inside"`}},
+		},
+	},
+	{
+		// An empty state is absent too. As a text it would sort before every
+		// other and start with the empty operand.
+		name:   "EmptyState",
+		stored: []string{`"none"`, `"some"`},
+		states: []string{"", "available"},
+		checks: []pushdownCheck{
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "EmptyState"), metaLeaf(spi.FilterIsNull, "state", nil)), []string{`"none"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "EmptyState"), metaLeaf(spi.FilterNotNull, "state", nil)), []string{`"some"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "EmptyState"), metaLeaf(spi.FilterLt, "state", "b")), []string{`"some"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "EmptyState"), metaLeaf(spi.FilterStartsWith, "state", "")), []string{`"some"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "EmptyState"), metaLeaf(spi.FilterNe, "state", "b")), []string{`"some"`}},
+		},
+	},
+	{
 		name:   "UUIDSpelling",
 		stored: []string{`"550E8400-E29B-41D4-A716-446655440000"`},
 		checks: []pushdownCheck{
@@ -711,6 +758,11 @@ var refusedOperandCases = []struct {
 	{"CoarseDateOnCreationDate", metaLeaf(spi.FilterLt, "creationDate", "2099-01-01")},
 	{"CoarseRangeOnLastUpdateTime", metaRangeLeaf(spi.FilterBetween, "lastUpdateTime", "2001", "2099")},
 	{"ContainsOnCreationDate", metaLeaf(spi.FilterContains, "creationDate", "2024")},
+	{"NumberOnState", metaLeaf(spi.FilterEq, "state", json.Number("5"))},
+	{"TextOnId", metaLeaf(spi.FilterEq, "id", "abc")},
+	{"StartsWithOnId", metaLeaf(spi.FilterStartsWith, "id", "ab")},
+	{"OrderingOnId", metaLeaf(spi.FilterGt, "id", corpusUUID)},
+	{"RangeOnTransactionId", metaRangeLeaf(spi.FilterBetween, "transactionId", corpusUUID, otherUUID)},
 	{"NoDeclaredType", compareLeaf(spi.FilterEq, "v", "a")},
 }
 
@@ -723,7 +775,7 @@ func namedPushdownDocs(cases []pushdownCase) []pushdownDoc {
 			if c.states != nil {
 				state = c.states[i]
 			}
-			docs = append(docs, pushdownDoc{path: c.name, raw: raw, state: state})
+			docs = append(docs, pushdownDoc{path: c.name, raw: raw, state: state, outsideTx: slices.Contains(c.outsideTx, raw)})
 		}
 	}
 	return docs
@@ -1037,12 +1089,13 @@ func nestedLeaves(path string) []spi.Filter {
 func metaLeaves(anchor spi.EntityMeta) []spi.Filter {
 	var out []spi.Filter
 	texts := map[string][]string{
-		"id":                      aroundID(anchor.ID),
-		"transactionId":           aroundID(anchor.TransactionID),
 		"state":                   slices.Concat(corpusStates, []string{"avail", "able", "AVAILABLE", "дост", "z"}),
 		"transitionForLatestSave": slices.Concat(corpusStates, []string{"ship", "ped", "n"}),
 	}
 	for _, field := range spi.MetaFieldNames() {
+		for _, op := range presenceOps {
+			out = append(out, metaLeaf(op, field, nil))
+		}
 		operands := texts[field]
 		for i, s := range operands {
 			for _, op := range slices.Concat(compareOps, stringOps) {
@@ -1052,6 +1105,14 @@ func metaLeaves(anchor spi.EntityMeta) []spi.Filter {
 				next := operands[(i+1)%len(operands)]
 				out = append(out, metaRangeLeaf(op, field, min(s, next), max(s, next)))
 			}
+		}
+	}
+	ids := map[string]string{"id": anchor.ID, "transactionId": anchor.TransactionID}
+	for _, field := range slices.Sorted(maps.Keys(ids)) {
+		id := ids[field]
+		// The anchor's own id in three spellings, and one that no entity has.
+		for _, s := range []string{id, strings.ToUpper(id), "urn:uuid:" + id, otherUUID} {
+			out = append(out, metaLeaf(spi.FilterEq, field, s), metaLeaf(spi.FilterNe, field, s))
 		}
 	}
 	instants := map[string]time.Time{"creationDate": anchor.CreationDate, "lastUpdateTime": anchor.LastModifiedDate}
@@ -1076,16 +1137,9 @@ func metaLeaves(anchor spi.EntityMeta) []spi.Filter {
 				}
 			}
 		}
-		out = append(out, metaRangeLeaf(spi.FilterBetween, field, "2001-01-01T00:00:00Z", "2099-01-01T00:00:00Z"),
-			metaLeaf(spi.FilterIsNull, field, nil), metaLeaf(spi.FilterNotNull, field, nil))
+		out = append(out, metaRangeLeaf(spi.FilterBetween, field, "2001-01-01T00:00:00Z", "2099-01-01T00:00:00Z"))
 	}
 	return out
-}
-
-// aroundID are operands around one id: itself, its ends and a part of it, the
-// same id in upper case, and text before and after every id. id is not empty.
-func aroundID(id string) []string {
-	return []string{id, id[:len(id)/2], id[len(id)/2:], id[:1], strings.ToUpper(id), "", "~"}
 }
 
 // groupFilters builds n groups over random leaves: a pushed leaf beside one the
@@ -1264,7 +1318,7 @@ func pushdownFuzzSeeds() []pushdownFuzzInput {
 		seed(spi.FilterStartsWith, "state", "avail", "", true),
 		seed(spi.FilterEq, "transitionForLatestSave", "shipped", "", true),
 		seed(spi.FilterNotNull, "transactionId", "", "", true),
-		seed(spi.FilterGt, "id", "8", "", true),
+		seed(spi.FilterEq, "id", corpusUUID, "", true),
 		seed(spi.FilterLt, "creationDate", "2099-01-01T00:00:00Z", "", true),
 		seed(spi.FilterBetween, "lastUpdateTime", "2001-01-01T00:00:00Z", "2099-01-01T00:00:00Z", true),
 	}
@@ -1302,7 +1356,7 @@ func fuzzLeaf(in pushdownFuzzInput, opIndex uint8, a, b string) (spi.Filter, boo
 	op := fuzzOps[int(opIndex)%len(fuzzOps)]
 	field := fuzzFields[int(in.field)%len(fuzzFields)]
 	meta := slices.Contains(spi.MetaFieldNames(), field)
-	// A metadata field holds text only.
+	// Every operand of a metadata field is a string, whatever its type.
 	declared := []spi.DataType{spi.String}
 	if !meta {
 		declared = fuzzDeclared[int(in.declared)%len(fuzzDeclared)]
@@ -1316,11 +1370,6 @@ func fuzzLeaf(in pushdownFuzzInput, opIndex uint8, a, b string) (spi.Filter, boo
 		operand = fuzzOperand(a, in.quoted, declared)
 	}
 	if meta {
-		// A string operator does not apply to an instant: the kernel
-		// refuses it.
-		if spi.IsTemporalMetaField(field) && slices.Contains(stringOps, op) {
-			return spi.Filter{}, false
-		}
 		return metaLeaf(op, field, operand), true
 	}
 	return dataLeaf(op, field, operand, declared), true

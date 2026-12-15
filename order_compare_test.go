@@ -236,6 +236,18 @@ func TestOrderTemporal_DataField(t *testing.T) {
 	}
 }
 
+// TestOrderTemporal_DataFieldWithoutType: a data path under OrderTemporal whose
+// spec names no date or time type has nothing to read its dates with, so it
+// orders by the stored text: 01:00+02:00 is the earlier instant and the later
+// text.
+func TestOrderTemporal_DataFieldWithoutType(t *testing.T) {
+	first, second := ent("b", `{"v":"2024-01-01T00:00:00Z"}`), ent("a", `{"v":"2024-01-01T01:00:00+02:00"}`)
+	spec := spi.OrderSpec{Path: "v", Source: spi.SourceData, Kind: spi.OrderTemporal}
+	assertOrder(t, spec, first, second)
+	spec.Desc = true
+	assertOrder(t, spec, second, first)
+}
+
 func TestLessByOrder_IDPathIgnoresKind(t *testing.T) {
 	// Path="id" ordering is the engine's canonical entity-ID order — a
 	// byte-wise comparison — regardless of the Kind the caller supplies.

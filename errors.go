@@ -170,6 +170,15 @@ var ErrSearchResultLimitExceeded = errors.New("search result limit exceeded")
 // streaming-tally path via EntityStore.Iterate.
 var ErrAggregationNotPushdownable = errors.New("aggregation request shape not pushdownable")
 
+// ErrStaleSchema is returned for a stored value whose key depends on a type the
+// caller's declared types do not hold. A locked schema only widens, and a
+// stored value always fits the newest one, so the caller's schema is older
+// than the value. The caller reads the schema again and repeats the request,
+// and fails it if the value still has no type; it never answers as if the
+// value were null. [GroupKeyValue] returns it, and a [GroupedAggregator]
+// returns it or declines.
+var ErrStaleSchema = errors.New("stored value outside the declared schema")
+
 // ErrUniqueViolation: a write would duplicate a declared composite unique key.
 // Deterministic, NON-retryable (distinct from ErrConflict).
 var ErrUniqueViolation = errors.New("composite unique key violation")

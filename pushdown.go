@@ -137,8 +137,9 @@ type LeafView struct {
 //   - String: Value is a string, compared in byte order.
 //   - Boolean: Value is a bool, compared with a stored boolean.
 //   - UUIDType: Value is a uuid.UUID, compared with stored text that is a UUID
-//     in its 36-character hyphenated form, in either case. The built-in id and transactionId hold a UUID in its canonical
-//     form, so there it is also a comparison with the text of Value.String().
+//     in its 36-character hyphenated form, in either case. The built-in id and
+//     transactionId hold a UUID in its canonical form, so there it is also a
+//     comparison with the text of Value.String().
 //
 // Boolean and UUIDType have equality only: an ordering op on such an operand
 // is refused.

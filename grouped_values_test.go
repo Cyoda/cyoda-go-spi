@@ -1,43 +1,158 @@
 package spi_test
 
 import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"math"
+	"slices"
+	"strings"
 	"testing"
 
 	spi "github.com/cyoda/cyoda-go-spi"
 )
 
-func TestGroupKeyValue(t *testing.T) {
-	state := spi.GroupExpr{Kind: spi.GroupExprState}
-	for _, c := range []struct {
-		name  string
-		state string
-		data  string
-		want  any
-	}{
-		{"a state is its name", "APPROVED", `{}`, "APPROVED"},
-		{"an empty state is null", "", `{}`, nil},
-	} {
+// groupKeyCase is one stored document and the key its value at path "k" has on
+// a path that declares the types in declared.
+type groupKeyCase struct {
+	name     string
+	declared []spi.DataType
+	data     string
+	want     any
+}
+
+const thirtyDigits = "123456789012345678901234567890"
+
+var groupKeyCases = []groupKeyCase{
+	{"an integer", []spi.DataType{spi.Integer}, `{"k":5}`, json.Number("5")},
+	{"an integer with a zero fraction", []spi.DataType{spi.Integer}, `{"k":5.0}`, json.Number("5")},
+	{"an integer with an exponent", []spi.DataType{spi.Integer}, `{"k":5e0}`, json.Number("5")},
+	{"minus zero", []spi.DataType{spi.Integer}, `{"k":-0}`, json.Number("0")},
+	{"a fraction", []spi.DataType{spi.Double}, `{"k":1.50}`, json.Number("1.5")},
+	{"digits beyond float64", []spi.DataType{spi.BigInteger}, `{"k":` + thirtyDigits + `}`, json.Number(thirtyDigits)},
+	{"a magnitude beyond float64", []spi.DataType{spi.UnboundDecimal}, `{"k":10e1000000}`, json.Number("1e1000001")},
+	{"a number beside text", []spi.DataType{spi.Integer, spi.String}, `{"k":5}`, json.Number("5")},
+	{"text that reads as a number", []spi.DataType{spi.Integer, spi.String}, `{"k":"5"}`, "5"},
+	{"true", []spi.DataType{spi.Boolean}, `{"k":true}`, true},
+	{"false", []spi.DataType{spi.Boolean}, `{"k":false}`, false},
+	{"text that reads as a boolean", []spi.DataType{spi.Boolean, spi.String}, `{"k":"true"}`, "true"},
+	{"text", []spi.DataType{spi.String}, `{"k":"a\"b"}`, `a"b`},
+	{"empty text in entity data", []spi.DataType{spi.String}, `{"k":""}`, ""},
+	{"a date-time with an offset", []spi.DataType{spi.ZonedDateTime}, `{"k":"2024-01-01T01:00:00+01:00"}`, "2024-01-01T00:00:00Z"},
+	{"a date-time without seconds", []spi.DataType{spi.ZonedDateTime}, `{"k":"2024-01-01T00:00Z"}`, "2024-01-01T00:00:00Z"},
+	{"a fraction of a second", []spi.DataType{spi.ZonedDateTime}, `{"k":"2024-01-01T00:00:00.5Z"}`, "2024-01-01T00:00:00.5Z"},
+	{"a fraction with trailing zeros", []spi.DataType{spi.ZonedDateTime}, `{"k":"2024-01-01T00:00:00.500Z"}`, "2024-01-01T00:00:00.5Z"},
+	{"a nanosecond", []spi.DataType{spi.ZonedDateTime}, `{"k":"2024-01-01T00:00:00.000000001Z"}`, "2024-01-01T00:00:00.000000001Z"},
+	// The instant is in the year 10000 in UTC, and no date-time has a
+	// five-digit year, so the key keeps an offset.
+	{"an instant after the last UTC year", []spi.DataType{spi.ZonedDateTime}, `{"k":"9999-12-31T23:59:59.5-04:30"}`, "9999-12-31T23:29:59.5-05:00"},
+	{"the same instant at another offset", []spi.DataType{spi.ZonedDateTime}, `{"k":"9999-12-31T18:59:59.5-09:30"}`, "9999-12-31T23:29:59.5-05:00"},
+	{"the last instant of all", []spi.DataType{spi.ZonedDateTime}, `{"k":"9999-12-31T23:59:59-24:60"}`, "9999-12-31T23:59:59-24:60"},
+	{"an instant before the first UTC year", []spi.DataType{spi.ZonedDateTime}, `{"k":"0000-01-01T00:00:00+05:00"}`, "0000-01-01T00:00:00+05:00"},
+	{"the first instant of all", []spi.DataType{spi.ZonedDateTime}, `{"k":"0000-01-01T00:00:00+24:60"}`, "0000-01-01T00:00:00+24:60"},
+	{"a local date-time without seconds", []spi.DataType{spi.LocalDateTime}, `{"k":"2024-01-01T10:00"}`, "2024-01-01T10:00:00"},
+	{"a local date-time with a fraction", []spi.DataType{spi.LocalDateTime}, `{"k":"2024-01-01T10:00:00.120"}`, "2024-01-01T10:00:00.12"},
+	{"a local time without seconds", []spi.DataType{spi.LocalTime}, `{"k":"10:00"}`, "10:00:00"},
+	{"a date", []spi.DataType{spi.LocalDate}, `{"k":"2024-01-01"}`, "2024-01-01"},
+	{"a month", []spi.DataType{spi.YearMonth}, `{"k":"2024-01"}`, "2024-01"},
+	{"a year", []spi.DataType{spi.Year}, `{"k":"2024"}`, "2024"},
+	{"a date-time beside text", []spi.DataType{spi.ZonedDateTime, spi.String}, `{"k":"2024-01-01T01:00:00+01:00"}`, "2024-01-01T00:00:00Z"},
+	{"text beside a date-time", []spi.DataType{spi.ZonedDateTime, spi.String}, `{"k":"hello"}`, "hello"},
+	{"a date on a year or text", []spi.DataType{spi.Year, spi.String}, `{"k":"2024-01-01"}`, "2024-01-01"},
+	{"a date-time on text", []spi.DataType{spi.String}, `{"k":"2024-01-01T01:00:00+01:00"}`, "2024-01-01T01:00:00+01:00"},
+	{"null", []spi.DataType{spi.Integer}, `{"k":null}`, nil},
+	{"an object", []spi.DataType{spi.Integer}, `{"k":{"a":1}}`, nil},
+	{"an array", []spi.DataType{spi.Integer}, `{"k":[5]}`, nil},
+	{"an absent value", []spi.DataType{spi.Integer}, `{"other":5}`, nil},
+}
+
+func dataGroup(path string, declared ...spi.DataType) spi.GroupExpr {
+	return spi.GroupExpr{Kind: spi.GroupExprDataPath, Path: path, Declared: declared}
+}
+
+func TestGroupKeyValue_Typed(t *testing.T) {
+	for _, c := range groupKeyCases {
 		t.Run(c.name, func(t *testing.T) {
-			e := &spi.Entity{Meta: spi.EntityMeta{State: c.state}, Data: []byte(c.data)}
-			if got := spi.GroupKeyValue(state, e); got != c.want {
-				t.Fatalf("GroupKeyValue(state %q) = %#v, want %#v", c.state, got, c.want)
+			got, err := spi.GroupKeyValue(dataGroup("k", c.declared...), &spi.Entity{Data: []byte(c.data)})
+			if err != nil || got != c.want {
+				t.Fatalf("GroupKeyValue(%s on %v) = %#v, %v; want %#v", c.data, c.declared, got, err, c.want)
 			}
 		})
 	}
+}
+
+// A value has the key it has under the newest schema also where the caller's
+// schema does not declare its type yet, unless the key depends on the type.
+func TestGroupKeyValue_TypeNotDeclared(t *testing.T) {
+	for _, c := range []struct {
+		data string
+		want any
+	}{
+		{`{"k":5.0}`, json.Number("5")},
+		{`{"k":true}`, true},
+		{`{"k":"hello"}`, "hello"},
+		{`{"k":""}`, ""},
+	} {
+		got, err := spi.GroupKeyValue(dataGroup("k", spi.LocalDate), &spi.Entity{Data: []byte(c.data)})
+		if err != nil || got != c.want {
+			t.Errorf("GroupKeyValue(%s on [LOCAL_DATE]) = %#v, %v; want %#v", c.data, got, err, c.want)
+		}
+	}
+}
+
+func TestGroupKeyValue_StaleSchema(t *testing.T) {
+	for _, c := range []struct {
+		value    string
+		declared []spi.DataType
+	}{
+		{"2024-01-01", []spi.DataType{spi.Year}},
+		{"2024-01-01", []spi.DataType{spi.Integer}},
+		{"2024", []spi.DataType{spi.Integer, spi.Boolean}},
+		{"2024-01-01T10:00:00+02:00", []spi.DataType{spi.LocalDateTime}},
+		{"2024-01-01", nil},
+	} {
+		got, err := spi.GroupKeyValue(dataGroup("k", c.declared...), &spi.Entity{Data: []byte(`{"k":"` + c.value + `"}`)})
+		if !errors.Is(err, spi.ErrStaleSchema) || got != nil {
+			t.Errorf("GroupKeyValue(%q on %v) = %#v, %v; want nil, ErrStaleSchema", c.value, c.declared, got, err)
+			continue
+		}
+		if strings.Contains(err.Error(), c.value) {
+			t.Errorf("the error %q repeats the stored value", err)
+		}
+	}
+}
+
+// A number the kernel cannot read has no key, and is never counted as null.
+func TestGroupKeyValue_UnreadableNumber(t *testing.T) {
+	got, err := spi.GroupKeyValue(dataGroup("k", spi.UnboundDecimal), &spi.Entity{Data: []byte(`{"k":1e99999999999}`)})
+	if err == nil || got != nil || errors.Is(err, spi.ErrStaleSchema) {
+		t.Fatalf("GroupKeyValue = %#v, %v; want nil and an error that is not ErrStaleSchema", got, err)
+	}
+}
+
+func TestGroupKeyValue_State(t *testing.T) {
+	state := spi.GroupExpr{Kind: spi.GroupExprState}
+	for _, c := range []struct {
+		state string
+		want  any
+	}{
+		{"APPROVED", "APPROVED"},
+		{"2024-01-01", "2024-01-01"}, // a state is text, whatever it reads as
+		{"", nil},
+	} {
+		got, err := spi.GroupKeyValue(state, &spi.Entity{Meta: spi.EntityMeta{State: c.state}, Data: []byte(`{}`)})
+		if err != nil || got != c.want {
+			t.Errorf("GroupKeyValue(state %q) = %#v, %v; want %#v", c.state, got, err, c.want)
+		}
+	}
+}
+
+func TestGroupKeyValue_Path(t *testing.T) {
 	for _, c := range []struct {
 		name, path, data string
 		want             any
 	}{
-		{"text is its text", "k", `{"k":"a\"b"}`, `a"b`},
-		{"a number is its JSON text as stored", "k", `{"k":1.50}`, "1.50"},
-		{"a number beyond float64 is its JSON text", "k", `{"k":1e400}`, "1e400"},
-		{"true is its JSON text", "k", `{"k":true}`, "true"},
-		{"false is its JSON text", "k", `{"k":false}`, "false"},
-		{"null is null", "k", `{"k":null}`, nil},
-		{"an object is null", "k", `{"k":{"a":1}}`, nil},
-		{"an array is null", "k", `{"k":["a"]}`, nil},
-		{"an absent value is null", "k", `{"other":"a"}`, nil},
 		{"a nested path", "a.b", `{"a":{"b":"x"}}`, "x"},
 		// A hop named "0" is a field name, never the first element of an
 		// array.
@@ -45,12 +160,147 @@ func TestGroupKeyValue(t *testing.T) {
 		{"a numeric segment is a field name", "obj.0", `{"obj":{"0":"X"}}`, "X"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			g := spi.GroupExpr{Kind: spi.GroupExprDataPath, Path: c.path}
-			e := &spi.Entity{Meta: spi.EntityMeta{State: "CREATED"}, Data: []byte(c.data)}
-			if got := spi.GroupKeyValue(g, e); got != c.want {
-				t.Fatalf("GroupKeyValue(%s over %s) = %#v, want %#v", c.path, c.data, got, c.want)
+			got, err := spi.GroupKeyValue(dataGroup(c.path, spi.String), &spi.Entity{Data: []byte(c.data)})
+			if err != nil || got != c.want {
+				t.Fatalf("GroupKeyValue(%s over %s) = %#v, %v; want %#v", c.path, c.data, got, err, c.want)
 			}
 		})
+	}
+}
+
+// For every key but nil, EQUALS with the key selects the stored values of that
+// group and no other.
+func TestGroupKeyValue_RoundTrip(t *testing.T) {
+	// Every fixture value again on one field of several types, so that each
+	// key is also compared with the values of the other kinds.
+	mixed := []spi.DataType{spi.UnboundDecimal, spi.Boolean, spi.ZonedDateTime, spi.String}
+	sets := map[string][]groupKeyCase{}
+	for _, c := range groupKeyCases {
+		own := fmt.Sprint(c.declared)
+		sets[own] = append(sets[own], c)
+		c.declared = mixed
+		sets[fmt.Sprint(mixed)] = append(sets[fmt.Sprint(mixed)], c)
+	}
+	compared := 0
+	for name, cases := range sets {
+		keys := make([]any, len(cases))
+		for i, c := range cases {
+			key, err := spi.GroupKeyValue(dataGroup("k", c.declared...), &spi.Entity{Data: []byte(c.data)})
+			if err != nil {
+				t.Fatalf("GroupKeyValue(%s on %s): %v", c.data, name, err)
+			}
+			keys[i] = key
+		}
+		for i, c := range cases {
+			if keys[i] == nil {
+				continue
+			}
+			pf, err := spi.Prepare(spi.Filter{
+				Op: spi.FilterEq, Source: spi.SourceData, Path: "k", Value: keys[i], Declared: c.declared,
+			})
+			if err != nil {
+				t.Errorf("EQUALS %#v on %s: %v", keys[i], name, err)
+				continue
+			}
+			for j, other := range cases {
+				compared++
+				if got, want := pf.Match([]byte(other.data), spi.EntityMeta{}), keys[j] == keys[i]; got != want {
+					t.Errorf("EQUALS %#v on %s matches %s = %t, want %t", keys[i], name, other.data, got, want)
+				}
+			}
+		}
+	}
+	if compared < 1000 {
+		t.Fatalf("only %d comparisons: the fixture does not mix its values", compared)
+	}
+}
+
+func TestGroupKeyValue_StateRoundTrip(t *testing.T) {
+	key, err := spi.GroupKeyValue(spi.GroupExpr{Kind: spi.GroupExprState}, &spi.Entity{Meta: spi.EntityMeta{State: "2024-01-01"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pf, err := spi.Prepare(spi.Filter{
+		Op: spi.FilterEq, Source: spi.SourceMeta, Path: "state", Value: key, Declared: []spi.DataType{spi.String},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for state, want := range map[string]bool{"2024-01-01": true, "2024-01-02": false, "": false} {
+		if got := pf.Match([]byte(`{}`), spi.EntityMeta{State: state}); got != want {
+			t.Errorf("state EQUALS %#v matches %q = %t, want %t", key, state, got, want)
+		}
+	}
+}
+
+func TestCanonicalNumberKey(t *testing.T) {
+	zeros := func(n int) string { return strings.Repeat("0", n) }
+	for want, spellings := range map[string][]string{
+		"0":                                 {"0", "-0", "0.0", "-0.00", "0e5", "0e-400"},
+		"5":                                 {"5", "5.0", "5e0", "0.5e1", "50e-1", "5E+0"},
+		"-5":                                {"-5", "-5.00", "-50e-1"},
+		"12.5":                              {"12.5", "12.50", "125e-1", "0.125e2"},
+		"1000":                              {"1000", "1e3", "1000.0"},
+		"0.001":                             {"0.001", "1e-3", "0.0010"},
+		thirtyDigits:                        {thirtyDigits, thirtyDigits + ".0"},
+		"0.1234567890123456789012345678901": {"0.1234567890123456789012345678901"},
+
+		// The longest padding written out, and the first value past it, on
+		// both sides of the point.
+		"1" + zeros(20):         {"1e20", "1" + zeros(20)},
+		"1e21":                  {"1e21", "1" + zeros(21), "10e20"},
+		"0." + zeros(20) + "12": {"12e-22", "0." + zeros(20) + "12"},
+		"12e-23":                {"12e-23", "1.2e-22", "0." + zeros(21) + "12"},
+		"-15e299":               {"-1.5e300", "-15" + zeros(299)},
+
+		"1e1000000":     {"1e1000000", "10e999999"},
+		"1e-1000000":    {"1e-1000000", "0.1e-999999"},
+		"1e-2147483647": {"1e-2147483647"},
+		"1e2147483648":  {"1e2147483648", "10e2147483647"},
+		"10e2147483648": {"10e2147483648", "100e2147483647"}, // 1e2147483649 is beyond what the kernel reads
+	} {
+		for _, raw := range spellings {
+			got, err := spi.CanonicalNumberKey(raw)
+			if err != nil || got != json.Number(want) {
+				t.Errorf("CanonicalNumberKey(%.40s) = %.60s, %v; want %.60s", raw, got, err, want)
+				continue
+			}
+			if !json.Valid([]byte(got)) {
+				t.Errorf("CanonicalNumberKey(%.40s) = %s is not JSON", raw, got)
+			}
+			if again, err := spi.CanonicalNumberKey(got.String()); err != nil || again != got {
+				t.Errorf("CanonicalNumberKey(%s) = %s, %v; want it unchanged", got, again, err)
+			}
+		}
+	}
+	for _, raw := range []string{"", "abc", "NaN", "Infinity", "1e99999999999", strings.Repeat("9", 5000) + "x"} {
+		got, err := spi.CanonicalNumberKey(raw)
+		if err == nil || got != "" {
+			t.Errorf("CanonicalNumberKey(%.40s) = %q, want an error", raw, got)
+		} else if len(err.Error()) > 400 {
+			t.Errorf("the error for a %d-byte text has %d bytes", len(raw), len(err.Error()))
+		}
+	}
+}
+
+func TestCompareGroupKeyValue_Order(t *testing.T) {
+	want := []any{
+		nil, false, true,
+		json.Number("-1e1000000"), json.Number("-5"), json.Number("0"), json.Number("9"), json.Number("10"),
+		json.Number("9007199254740992"), json.Number("9007199254740993"), json.Number("1e1000000"),
+		"", "10", "9", "B", "a", "b", "\u00e9",
+	}
+	for i, a := range want {
+		for j, b := range want {
+			if got, want := spi.CompareGroupKeyValue(a, b), cmp.Compare(i, j); got != want {
+				t.Errorf("CompareGroupKeyValue(%#v, %#v) = %d, want %d", a, b, got, want)
+			}
+		}
+	}
+	got := []any{"b", json.Number("10"), nil, true, json.Number("9"), false, "a"}
+	slices.SortFunc(got, spi.CompareGroupKeyValue)
+	if want := []any{nil, false, true, json.Number("9"), json.Number("10"), "a", "b"}; !slices.Equal(got, want) {
+		t.Errorf("sorted = %#v, want %#v", got, want)
 	}
 }
 

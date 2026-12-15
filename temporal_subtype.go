@@ -1,6 +1,9 @@
 package spi
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // This file parses the six date and time types (LocalDate, LocalDateTime,
 // LocalTime, ZonedDateTime, Year, YearMonth) from their ISO-8601 forms, and
@@ -32,6 +35,62 @@ type TemporalValue struct {
 // compare as their At values compare.
 func (tv TemporalValue) At() time.Time {
 	return tv.at
+}
+
+// Canonical is the one spelling of the value as its type: two values of one
+// type have the same spelling exactly when they are equal, and
+// [ParseTemporalSubtype] reads it back as the same value of the same type.
+//
+// It is the type's ISO-8601 form. Where the type has a time of day, the
+// seconds are always written and a fraction of a second only as far as it has
+// digits. A ZonedDateTime is written in UTC with "Z".
+//
+// The one exception is an instant whose year in UTC is before 0000 or after
+// 9999, such as 9999-12-31T23:59:59-05:00: it has no spelling in UTC that
+// reads back, so it is written at the offset of the fewest whole hours that
+// brings its year into that range.
+func (tv TemporalValue) Canonical() string {
+	switch tv.Type {
+	case Year:
+		return tv.at.Format("2006")
+	case YearMonth:
+		return tv.at.Format("2006-01")
+	case LocalDate:
+		return tv.at.Format("2006-01-02")
+	case LocalTime:
+		return tv.at.Format("15:04:05.999999999")
+	case LocalDateTime:
+		return tv.at.Format(canonicalDateTimeLayout)
+	case ZonedDateTime:
+		return canonicalInstant(tv.at)
+	}
+	return ""
+}
+
+const canonicalDateTimeLayout = "2006-01-02T15:04:05.999999999"
+
+// canonicalInstant writes the instant at, which is in UTC, as
+// [TemporalValue.Canonical] defines it. An instant that ParseTemporalSubtype
+// read is at most 25 hours outside the years 0000 to 9999: the largest offset
+// it accepts is 24:60.
+func canonicalInstant(at time.Time) string {
+	sign, step := "", time.Duration(0)
+	switch {
+	case at.Year() > 9999:
+		sign, step = "-", -time.Hour
+	case at.Year() < 0:
+		sign, step = "+", time.Hour
+	default:
+		return at.Format(canonicalDateTimeLayout) + "Z"
+	}
+	hours := 0
+	for at.Year() > 9999 || at.Year() < 0 {
+		at = at.Add(step)
+		hours++
+	}
+	// 25 hours is written 24:60, the only spelling of it that reads back.
+	hh := min(hours, 24)
+	return fmt.Sprintf("%s%s%02d:%02d", at.Format(canonicalDateTimeLayout), sign, hh, (hours-hh)*60)
 }
 
 // epochYear, epochMonth and epochDay are java.time.LocalDate.EPOCH

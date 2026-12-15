@@ -14,7 +14,7 @@ func TestGroupedAggregatorContract(t *testing.T) {
 
 	// GroupExpr literal-init check (both Kind values).
 	_ = spi.GroupExpr{Kind: spi.GroupExprState}
-	_ = spi.GroupExpr{Kind: spi.GroupExprDataPath, Path: "$.x"}
+	_ = spi.GroupExpr{Kind: spi.GroupExprDataPath, Path: "x", Declared: []spi.DataType{spi.Integer}}
 
 	// AggregateOp enumeration check — guards against an empty constant.
 	for _, op := range []spi.AggregateOp{

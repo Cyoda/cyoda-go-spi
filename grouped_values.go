@@ -1,39 +1,178 @@
 package spi
 
 import (
+	"cmp"
+	"encoding/json"
+	"fmt"
 	"math"
+	"strings"
 
 	"github.com/tidwall/gjson"
 )
 
-// GroupKeyValue is the value of the group-by dimension g for entity e, the
-// one rule by which the engine's tally and a plugin that groups in process
-// key their buckets.
+// GroupKeyValue is the key of entity e in the group-by dimension g, the one
+// rule by which the engine's tally and a plugin that groups in process key
+// their buckets. Two entities are in one group exactly when their keys are
+// equal, compared with == as values of type any.
 //
-// For GroupExprState it is the entity's state, nil when the state is empty.
+// For GroupExprState the key is the entity's state, nil when it is empty.
 // For GroupExprDataPath it is the value at g.Path, a dotted path without a
 // "$." prefix and without subscripts, resolved as ResolvePath resolves it (a
-// hop named "0" is a field name, never an array position): a string is its
-// text; a number or a boolean is its JSON text as stored, such as "1.50" or
-// "true"; an absent value, null, an object and an array are nil.
-func GroupKeyValue(g GroupExpr, e *Entity) any {
+// hop named "0" is a field name, never an array position), under the type it
+// has among g.Declared:
+//
+//   - a number is a json.Number, spelled by [CanonicalNumberKey], so 5, 5.0
+//     and 5e0 are one group;
+//   - a boolean is a bool;
+//   - a string that is a date or a time ([StringTypeOf]) is a string, spelled
+//     by [TemporalValue.Canonical], so two offsets of one instant are one
+//     group;
+//   - any other string is its text;
+//   - an absent value, null, an object and an array are nil.
+//
+// A number, a boolean and a string that reads as no date or time have that key
+// also when g.Declared does not declare their type: their key is the same
+// under every schema. A string that reads as a date or time whose type
+// g.Declared does not hold is text if g.Declared holds String; if it does not,
+// its key depends on a newer schema, and the error wraps [ErrStaleSchema].
+//
+// For every key but nil, an EQUALS with the key on the same path selects
+// exactly the stored values of its group.
+//
+// The key is nil whenever the error is not. No error repeats the stored
+// string.
+func GroupKeyValue(g GroupExpr, e *Entity) (any, error) {
 	if g.Kind == GroupExprState {
 		if e.Meta.State == "" {
-			return nil
+			return nil, nil
 		}
-		return e.Meta.State
+		return e.Meta.State, nil
 	}
 	res, ok := resolveOne(e.Data, g.Path)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	switch res.Type {
+	case gjson.Number:
+		key, err := CanonicalNumberKey(res.Raw)
+		if err != nil {
+			return nil, fmt.Errorf("group-by path %q: %w", g.Path, err)
+		}
+		return key, nil
+	case gjson.True, gjson.False:
+		return res.Bool(), nil
 	case gjson.String:
-		return res.String()
-	case gjson.Number, gjson.True, gjson.False:
-		return res.Raw
+		return stringGroupKey(g, res.String())
 	}
-	return nil
+	return nil, nil
+}
+
+// stringGroupKey is the key of the stored string s in the dimension g.
+func stringGroupKey(g GroupExpr, s string) (any, error) {
+	ts, ok := stringTypeOf(s, g.Declared)
+	if ok && isTemporalSubtype(ts.typ) {
+		return ts.temporal.Canonical(), nil
+	}
+	if !ok {
+		if t, dated := ClassifyTemporalString(s); dated {
+			return nil, fmt.Errorf("%w: group-by path %q holds a %s, and its declared types are %v",
+				ErrStaleSchema, g.Path, t, g.Declared)
+		}
+	}
+	return s, nil
+}
+
+// maxKeyPadding is how many zeros that are not digits of the coefficient
+// [CanonicalNumberKey] writes out before it uses an exponent.
+const maxKeyPadding = 20
+
+// CanonicalNumberKey is the one spelling of the number raw as a group key: two
+// numbers have the same spelling exactly when they have the same value. raw is
+// a JSON number, or any other text [ParseDecimal] reads; a text it does not
+// read is an error.
+//
+// The spelling is exact and is a JSON number. The number is taken as its
+// coefficient, the digits without trailing zeros, times a power of ten:
+//
+//   - zero is "0", also for -0;
+//   - a number is written in plain decimal notation, without an exponent and
+//     without trailing zeros after the point, when that adds at most 20 zeros
+//     to the coefficient, after it or between the point and it: "5", "-12.5",
+//     "1000", "0.001", and every integer of up to 21 digits;
+//   - any other number is the whole coefficient, "e" and the exponent, as
+//     [Decimal.ExponentString] writes it: 10^21 is "1e21", 1.5e300 is
+//     "15e299", 1.2e-22 is "12e-23".
+//
+// So the length follows the number of significant digits and never the
+// magnitude.
+func CanonicalNumberKey(raw string) (json.Number, error) {
+	d, err := ParseDecimal(raw)
+	if err != nil {
+		// ParseDecimal's own text repeats raw in full, whatever its length.
+		return "", fmt.Errorf("canonical number key: %s is not a number the kernel reads", truncateOperand(raw))
+	}
+	d = d.StripTrailingZeros()
+	padding := -int64(d.Scale())
+	if d.Scale() > 0 {
+		padding = int64(d.Scale()) - int64(d.Precision())
+	}
+	if padding <= maxKeyPadding {
+		return json.Number(d.Canonical()), nil
+	}
+	return json.Number(d.ExponentString()), nil
+}
+
+// The kinds of group key, in the order CompareGroupKeyValue gives them.
+const (
+	keyRankNull = iota
+	keyRankFalse
+	keyRankTrue
+	keyRankNumber
+	keyRankString
+	keyRankOther
+)
+
+// CompareGroupKeyValue is the order of two group keys of one dimension: nil,
+// then false, then true, then numbers by exact value, then strings by bytes.
+// It returns -1, 0 or 1.
+//
+// a and b are keys as [GroupKeyValue] returns them: nil, a bool, a json.Number
+// or a string. Anything else, a json.Number that is no number included, comes
+// after every key and is equal to anything else that is no key.
+func CompareGroupKeyValue(a, b any) int {
+	ra, na := groupKeyRank(a)
+	rb, nb := groupKeyRank(b)
+	if ra != rb {
+		return cmp.Compare(ra, rb)
+	}
+	switch ra {
+	case keyRankNumber:
+		return na.Cmp(nb)
+	case keyRankString:
+		return strings.Compare(a.(string), b.(string))
+	}
+	return 0
+}
+
+// groupKeyRank is the kind of the group key v, and its value when v is a
+// number.
+func groupKeyRank(v any) (int, Decimal) {
+	switch x := v.(type) {
+	case nil:
+		return keyRankNull, Decimal{}
+	case bool:
+		if x {
+			return keyRankTrue, Decimal{}
+		}
+		return keyRankFalse, Decimal{}
+	case json.Number:
+		if d, err := ParseDecimal(x.String()); err == nil {
+			return keyRankNumber, d
+		}
+	case string:
+		return keyRankString, Decimal{}
+	}
+	return keyRankOther, Decimal{}
 }
 
 // AggregateSample is the sample an aggregate reads from data at path, the one

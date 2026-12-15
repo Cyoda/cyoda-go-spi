@@ -91,6 +91,23 @@ MAINTAINING.md.
   Migration: render the `UUID` condition on `id` and `transactionId` as its
   canonical text, read an empty text in those columns as absent in every
   predicate, and classify by `TextAmongDates`.
+- **Group keys are typed; `GroupExpr.Declared` added** (notified:
+  cyoda/cyoda-go-cassandra#126). `GroupKeyEntry.Value` holds the stored value
+  under its type and no longer its JSON text: a number is a `json.Number` in
+  one spelling per value, so `5`, `5.0` and `5e0` are one group and the text
+  `"5"` is another; a boolean is a `bool`; a date or time is its canonical
+  ISO-8601 text, a `ZONED_DATE_TIME` in UTC, so two offsets of one instant are
+  one group; other text is itself; null, an absent value, an object and an
+  array are nil. The caller fills `GroupExpr.Declared` with the types the
+  schema declares at the path. A stored date or time whose type is not among
+  them, where `STRING` is not either, has no key: a `GroupedAggregator`
+  returns an error wrapping `ErrStaleSchema`, or declines. `GroupExpr` can no
+  longer be compared with `==`. The new conformance subtests
+  `GroupedAggregator/TypedKeys/*` compare a native grouping with these groups,
+  Go type included, and accept a declined request. Migration: return the keys
+  `GroupKeyValue` defines, with `CanonicalNumberKey` for a number, and decline
+  with `ErrAggregationNotPushdownable` every path the query language cannot
+  group so exactly.
 - **`NumericFloat` is removed.** It had no caller (notified:
   cyoda/cyoda-go-cassandra#126). Migration: use `JSONNumberFloat64` or a
   type switch.
@@ -166,11 +183,18 @@ MAINTAINING.md.
   of two above the largest sample, so neither a sum on the way to an average
   nor a square in the standard deviation decides the answer by leaving
   float64.
-- **`GroupKeyValue`**: the group-key rule for a grouped request, the value
+- **`GroupKeyValue`**: the group-key rule for a grouped request, the typed key
   of one group-by dimension for an entity: its state, or the value at a data
-  path, text as its text, a number or a boolean as its JSON text, any other
-  value as nil. The engine's tally and a plugin that groups in process key
-  their buckets with it.
+  path under the types `GroupExpr.Declared` names. The engine's tally and a
+  plugin that groups in process key their buckets with it. An `EQUALS` with a
+  key that is not nil selects exactly the stored values of its group. A stored
+  date or time that the declared types do not cover is refused with
+  `ErrStaleSchema`.
+- **`CanonicalNumberKey`, `TemporalValue.Canonical`, `CompareGroupKeyValue`**:
+  the one spelling of a number and of a date or time in a group key, and the
+  order of group keys: nil, false, true, numbers by value, strings by bytes. A
+  number is written without an exponent unless that takes more than 20 zeros
+  beyond its significant digits.
 - **`AggregateSample`**: the sample rule for a grouped request, the JSON
   number at a data path read with `JSONNumberFloat64`, and no sample for any
   other value or a number beyond float64. The engine's tally and a plugin

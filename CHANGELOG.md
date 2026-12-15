@@ -48,23 +48,23 @@ MAINTAINING.md.
   `GroupedAggregateBucket.Aggregations`, or declines the request with
   `ErrAggregationNotPushdownable`. The caller answers a request whose result
   holds a value that is not finite through its own tally over
-  `EntityStore.Iterate`. Breaking because an implementor that returns a
-  finite value standing in for the true one, for example a sum whose running
-  total left float64 on the way, now answers wrongly (notified: cyoda/cyoda-go-cassandra#126). Migration: return a
-  value that is not finite, or decline, wherever the aggregate cannot be
-  computed exactly.
+  `EntityStore.Iterate`. Breaking because an implementor that returns a finite
+  value standing in for the true one, for example a sum whose running total
+  left float64 on the way, now answers wrongly (notified:
+  cyoda/cyoda-go-cassandra#126). Migration: return a value that is not finite,
+  or decline, wherever the aggregate cannot be computed exactly.
 - **`Search` returns every row the filter kernel matches, at the limits of the
   types too.** The new conformance group `Searcher/Boundary` compares `Search`
   with the kernel for operands and stored numbers beyond binary64, numbers
   that need more than 17 digits, quoted number and boolean operands, an
   unquoted boolean for a string operator, an unquoted number on a text field,
   coarse operands on `creationDate`, operands of another precision on a date
-  field, string operators on a date field, an empty suffix, other spellings
-  of a UUID, a `[0]` position on a value that is no array, and text
-  operands that hold U+0000 on a data field and on `state`.
-  Breaking because the cases fail on an implementor whose pushed predicate
-  loses such a row (notified: cyoda/cyoda-go-cassandra#126). Migration: push only a predicate that selects every row
-  the kernel matches (`PlanPushdown`), and re-check the rest.
+  field, string operators on a date field, an empty suffix, other spellings of
+  a UUID, a `[0]` position on a value that is no array, and text operands that
+  hold U+0000 on a data field and on `state`. Breaking because the cases fail
+  on an implementor whose pushed predicate loses such a row (notified:
+  cyoda/cyoda-go-cassandra#126). Migration: push only a predicate that selects
+  every row the kernel matches (`PlanPushdown`), and re-check the rest.
 
 ### Added
 

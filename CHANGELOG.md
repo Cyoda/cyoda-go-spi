@@ -45,8 +45,8 @@ MAINTAINING.md.
   that need more than 17 digits, quoted number and boolean operands, an
   unquoted boolean for a string operator, an unquoted number on a text field,
   coarse operands on `creationDate`, operands of another precision on a date
-  field, string operators on a date field, an empty suffix and other spellings
-  of a UUID.
+  field, string operators on a date field, an empty suffix, other spellings
+  of a UUID, and a `[0]` position on a value that is no array.
   Breaking because the cases fail on an implementor whose pushed predicate
   loses such a row. Migration: push only a predicate that selects every row
   the kernel matches (`PlanPushdown`), and re-check the rest.

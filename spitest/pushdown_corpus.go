@@ -141,7 +141,8 @@ var nestedPaths = []string{"a.b", "tags[0]", "obj.0"}
 // corpus at all.
 var oddDocuments = []string{
 	`{"other":1}`, `{"a":5}`, `{"a":null}`, `{"a":{"b":null}}`,
-	`{"tags":[]}`, `{"tags":{"0":5}}`, `{"tags":["5","abc",5]}`, `{"obj":[5]}`, `{"obj":{"1":5}}`,
+	`{"tags":[]}`, `{"tags":{"0":5}}`, `{"tags":["5","abc",5]}`, `{"tags":5}`, `{"tags":"abc"}`, `{"tags":true}`,
+	`{"obj":[5]}`, `{"obj":{"1":5}}`,
 	`{"v[0]":5,"a.b":5,"obj.0":5}`,
 }
 
@@ -591,6 +592,24 @@ var namedPushdownCases = []pushdownCase{
 			{rangeLeaf(spi.FilterBetween, "OperandBeyondDecimalColumn", json.Number("0e2000000000"), json.Number("10"), spi.UnboundDecimal), []string{"5"}},
 		},
 	},
+	{
+		// A "[0]" subscript addresses the first element of an array and
+		// nothing of a scalar, of an object (a key "0" included) or of a
+		// missing value. The value is under "a", so that it can be missing
+		// while the case's own field keeps the other cases' documents out.
+		name: "PositionOfANonArray",
+		stored: []string{
+			`{"a":[5]}`, `{"a":["x"]}`, `{"a":5}`, `{"a":"x"}`, `{"a":{"0":5}}`, `{}`,
+		},
+		checks: []pushdownCheck{
+			{compareLeaf(spi.FilterEq, "PositionOfANonArray.a[0]", json.Number("5"), spi.Integer), []string{`{"a":[5]}`}},
+			{compareLeaf(spi.FilterEq, "PositionOfANonArray.a[0]", "x", spi.String), []string{`{"a":["x"]}`}},
+			{compareLeaf(spi.FilterGt, "PositionOfANonArray.a[0]", json.Number("4"), spi.Integer), []string{`{"a":[5]}`}},
+			{presenceLeaf(spi.FilterNotNull, "PositionOfANonArray.a[0]"), []string{`{"a":[5]}`, `{"a":["x"]}`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "PositionOfANonArray"),
+				presenceLeaf(spi.FilterIsNull, "PositionOfANonArray.a[0]")), []string{`{"a":5}`, `{"a":"x"}`, `{"a":{"0":5}}`, `{}`}},
+		},
+	},
 }
 
 // namedPushdownDocs are the documents of cases.
@@ -605,14 +624,14 @@ func namedPushdownDocs(cases []pushdownCase) []pushdownDoc {
 }
 
 // namedFiltersOnV are the filters of the named cases over "v", the field of
-// the generated filters.
+// the generated filters: a path that starts at the case's field starts at "v".
 func namedFiltersOnV() []spi.Filter {
 	var out []spi.Filter
 	for _, c := range namedPushdownCases {
 		var onV func(f spi.Filter) spi.Filter
 		onV = func(f spi.Filter) spi.Filter {
-			if f.Path == c.name {
-				f.Path = "v"
+			if rest, ok := strings.CutPrefix(f.Path, c.name); ok && (rest == "" || rest[0] == '.' || rest[0] == '[') {
+				f.Path = "v" + rest
 			}
 			f.Children = slices.Clone(f.Children)
 			for i := range f.Children {

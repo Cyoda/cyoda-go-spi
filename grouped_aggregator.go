@@ -87,8 +87,18 @@ type GroupedAggregateBucket struct {
 	GroupKey []GroupKeyEntry
 	Count    int64
 	// Aggregations maps alias to float64 or nil. nil means the bucket had
-	// zero numeric samples for that field. Carried as any rather than
-	// *float64 to leave room for future non-numeric aggregations (mode,
-	// percentile_bucket, etc.) without breaking the SPI surface.
+	// zero numeric samples for that field (fewer than two for AggStdev).
+	//
+	// A float64 that is not a finite number (NaN or ±Inf) makes the caller
+	// answer the whole request through its own tally over
+	// EntityStore.Iterate instead of this result. An implementation returns
+	// NaN for a value it cannot compute exactly — for example a running sum
+	// or a square that leaves float64 on the way to a finite result, or one
+	// that falls below float64's normal numbers — and never a finite value
+	// standing in for the true one.
+	//
+	// Carried as any rather than *float64 to leave room for future
+	// non-numeric aggregations (mode, percentile_bucket, etc.) without
+	// breaking the SPI surface.
 	Aggregations map[string]any
 }

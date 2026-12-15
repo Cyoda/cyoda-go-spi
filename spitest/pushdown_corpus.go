@@ -621,6 +621,13 @@ var namedPushdownCases = []pushdownCase{
 		// "b", "a" or "": the checks then lose a row or gain one. The state
 		// of each value is a text of its own, for the same tests on a
 		// metadata field: "a", "ab", "b", "ba" and "be".
+		//
+		// A NOT is never pushed, so a leaf under one is always re-checked.
+		// Each operator is therefore also tested in an OR with an EQUALS
+		// "c", which is pushed whole: the U+0000 leaf selects nothing, and
+		// cut at U+0000 it selects other rows of the case. On state the OR
+		// sits under the case's own field, which keeps the other cases'
+		// documents out.
 		name:   "TextOperandHoldingNUL",
 		stored: []string{`"a"`, `"ab"`, `"b"`, `"ba"`, `"c"`},
 		states: []string{"a", "ab", "b", "ba", "be"},
@@ -663,6 +670,24 @@ var namedPushdownCases = []pushdownCase{
 				groupOf(spi.FilterNot, metaLeaf(spi.FilterEndsWith, "state", "\x00e"))), []string{`"c"`}},
 			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "TextOperandHoldingNUL"),
 				metaRangeLeaf(spi.FilterBetween, "state", "a\x00", "b\x00")), []string{`"ab"`, `"b"`}},
+			{groupOf(spi.FilterOr, compareLeaf(spi.FilterContains, "TextOperandHoldingNUL", "b\x00", spi.String),
+				compareLeaf(spi.FilterEq, "TextOperandHoldingNUL", "c", spi.String)), []string{`"c"`}},
+			{groupOf(spi.FilterOr, compareLeaf(spi.FilterStartsWith, "TextOperandHoldingNUL", "a\x00", spi.String),
+				compareLeaf(spi.FilterEq, "TextOperandHoldingNUL", "c", spi.String)), []string{`"c"`}},
+			{groupOf(spi.FilterOr, compareLeaf(spi.FilterEndsWith, "TextOperandHoldingNUL", "b\x00", spi.String),
+				compareLeaf(spi.FilterEq, "TextOperandHoldingNUL", "c", spi.String)), []string{`"c"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "TextOperandHoldingNUL"),
+				groupOf(spi.FilterOr, metaLeaf(spi.FilterEq, "state", "b\x00"),
+					compareLeaf(spi.FilterEq, "TextOperandHoldingNUL", "c", spi.String))), []string{`"c"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "TextOperandHoldingNUL"),
+				groupOf(spi.FilterOr, metaLeaf(spi.FilterContains, "state", "b\x00"),
+					compareLeaf(spi.FilterEq, "TextOperandHoldingNUL", "c", spi.String))), []string{`"c"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "TextOperandHoldingNUL"),
+				groupOf(spi.FilterOr, metaLeaf(spi.FilterStartsWith, "state", "a\x00"),
+					compareLeaf(spi.FilterEq, "TextOperandHoldingNUL", "c", spi.String))), []string{`"c"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "TextOperandHoldingNUL"),
+				groupOf(spi.FilterOr, metaLeaf(spi.FilterEndsWith, "state", "b\x00"),
+					compareLeaf(spi.FilterEq, "TextOperandHoldingNUL", "c", spi.String))), []string{`"c"`}},
 		},
 	},
 }

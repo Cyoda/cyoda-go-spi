@@ -28,7 +28,7 @@ type LeafKind int
 
 const (
 	LeafUnary    LeafKind = iota // IS_NULL, NOT_NULL: no operand
-	LeafStringOp                 // CONTAINS, STARTS_WITH, ENDS_WITH: Operand, tested on stored text only
+	LeafStringOp                 // CONTAINS, STARTS_WITH, ENDS_WITH: Operand, tested on the stored text the field types as STRING
 	LeafCompare                  // EQ, GT, GTE, LT, LTE: Numeric, Temporal, Others
 	LeafBetween                  // BETWEEN, BETWEEN_INCLUSIVE: the three ranges
 )
@@ -61,9 +61,11 @@ type LeafView struct {
 	Source FieldSource
 	Path   string
 
-	// LeafCompare. A numeric or temporal condition carries its own op; every
-	// condition in Others is compared with Op. A stored number also has to be
-	// one its condition's type admits ([NumericAdmissionOf]).
+	// LeafCompare. A numeric condition carries its own op, which folding the
+	// operand to a type's whole numbers or range may change; a temporal
+	// condition carries Op; every condition in Others is compared with Op. A
+	// stored number also has to be one its condition's type admits
+	// ([NumericAdmissionOf]).
 	Numeric  []NumericSubCondition
 	Temporal []TemporalSubCondition
 	Others   []OtherCondition
@@ -101,8 +103,9 @@ type NumericRange struct {
 	Lo, Hi Decimal
 }
 
-// TemporalRange holds the bounds of a range for one temporal type, as epoch
-// milliseconds floored to that type.
+// TemporalRange holds the bounds of a range over one temporal type. Both
+// bounds are values of that type, as the epoch milliseconds of each
+// ([TemporalValue.Millis]); a stored value of another type takes no part.
 type TemporalRange struct {
 	Type               DataType
 	LoMillis, HiMillis int64
@@ -306,7 +309,7 @@ func viewOf(n *preparedNode) LeafView {
 		}
 	case kindBetween:
 		v.Kind = LeafBetween
-		if n.exp.numOK {
+		if n.exp.family == familyNumber {
 			v.NumericRange = &NumericRange{Types: slices.Clone(n.exp.numTypes), Lo: n.exp.numLo, Hi: n.exp.numHi}
 		}
 		for _, r := range n.exp.tempRanges {

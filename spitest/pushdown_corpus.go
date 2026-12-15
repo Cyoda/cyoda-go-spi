@@ -498,7 +498,7 @@ var namedPushdownCases = []pushdownCase{
 			{compareLeaf(spi.FilterLt, "YearAndDateField", "2024-09-10", spi.Year, spi.LocalDate), []string{`"2024-09-09"`}},
 			{compareLeaf(spi.FilterGte, "YearAndDateField", "2024", spi.Year, spi.LocalDate), []string{`"2024"`, `"2025"`}},
 			{compareLeaf(spi.FilterEq, "YearAndDateField", "2024", spi.Year, spi.LocalDate), []string{`"2024"`}},
-			{rangeLeaf(spi.FilterBetweenInclusive, "YearAndDateField", "2023", "2024", spi.Year, spi.LocalDate), []string{`"2023"`, `"2024"`}},
+			{rangeLeaf(spi.FilterBetweenInclusive, "YearAndDateField", "2023", "2025", spi.Year, spi.LocalDate), []string{`"2023"`, `"2024"`, `"2025"`}},
 			{compareLeaf(spi.FilterEq, "YearAndDateField", "2024-09-09", spi.LocalDate), []string{`"2024-09-09"`}},
 		},
 	},

@@ -118,7 +118,6 @@ type Expansion struct {
 	numTypes   []DataType
 	numLo      Decimal
 	numHi      Decimal
-	numOK      bool
 	tempRanges []tempRange
 	strBetween bool
 	strLo      string
@@ -393,7 +392,7 @@ func expandBetween(op FilterOp, lo, hi any, declared []DataType) (Expansion, err
 			return Expansion{}, fmt.Errorf("ExpandLeaf: %w", err)
 		}
 		e.family, e.operandType = familyNumber, numeric[0]
-		e.numOK, e.numLo, e.numHi, e.numTypes = true, loDec, hiDec, numeric
+		e.numLo, e.numHi, e.numTypes = loDec, hiDec, numeric
 		return e, nil
 
 	case operandKindString:
@@ -557,7 +556,7 @@ func (e Expansion) evalBetween(stored gjson.Result) bool {
 	inclusive := e.op == FilterBetweenInclusive
 	switch stored.Type {
 	case gjson.Number:
-		if !e.numOK {
+		if e.family != familyNumber {
 			return false
 		}
 		dec, err := ParseDecimal(stored.Raw)

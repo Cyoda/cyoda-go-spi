@@ -36,6 +36,9 @@ func TestExpandLeaf_AdmissionTable(t *testing.T) {
 		{"operand on a NULL-only field", FilterEq, json.Number("1"), nil, []DataType{Null}, true},
 		{"operand on a field with no declared type", FilterEq, json.Number("1"), nil, nil, true},
 		{"range bounds of two types", FilterBetween, nil, []any{"2024-01-01", "zzz"}, []DataType{LocalDate, String}, true},
+		{"ordering on a uuid", FilterGt, "550e8400-e29b-41d4-a716-446655440000", nil, []DataType{UUIDType}, true},
+		{"range over booleans", FilterBetween, nil, []any{false, true}, []DataType{Boolean}, true},
+		{"number as a text fragment", FilterContains, json.Number("5"), nil, []DataType{String}, true},
 
 		{"fractional number on an integer field", FilterEq, json.Number("7.5"), nil, []DataType{Integer}, false},
 		{"text on a number-or-text field", FilterEq, "42", nil, []DataType{Integer, String}, false},
@@ -91,10 +94,20 @@ func TestEvalLeaf_TypedMatching(t *testing.T) {
 		{"negative operator over an untyped present value", FilterNe, json.Number("5"), []DataType{Integer}, `"hello"`, true},
 		{"negative operator over null", FilterNe, json.Number("5"), []DataType{Integer}, `null`, false},
 		{"number does not see a quoted number", FilterEq, json.Number("5"), []DataType{Integer}, `"5"`, false},
+		// A range compares only stored values of its bounds' type.
+		{"year range does not see a stored date", FilterBetween, []any{"2023", "2025"}, []DataType{Year, LocalDate}, `"2024-06-01"`, false},
+		{"year range sees a stored year", FilterBetween, []any{"2023", "2025"}, []DataType{Year, LocalDate}, `"2024"`, true},
+		{"text range does not see a stored date", FilterBetween, []any{"1", "3"}, []DataType{LocalDate, String}, `"2024-06-01"`, false},
+		{"text range sees stored text", FilterBetween, []any{"1", "3"}, []DataType{LocalDate, String}, `"2x"`, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			exp, err := ExpandLeaf(c.op, c.operand, nil, c.declared)
+			// A range operator's operand is the pair of bounds.
+			operand, values := c.operand, []any(nil)
+			if pair, ok := c.operand.([]any); ok {
+				operand, values = nil, pair
+			}
+			exp, err := ExpandLeaf(c.op, operand, values, c.declared)
 			if err != nil {
 				t.Fatalf("ExpandLeaf(%s %v on %v) = %v", c.op, c.operand, c.declared, err)
 			}

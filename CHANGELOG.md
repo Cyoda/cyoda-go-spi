@@ -14,6 +14,8 @@ MAINTAINING.md.
 
 ### Breaking
 
+- **`NumericFloat` is removed.** It had no caller. Migration: use
+  `JSONNumberFloat64` or a type switch.
 - **`EntityVersionMeta.Transition`.** `EntityStore.GetVersionMetadata` returns
   the `TransitionForLatestSave` each version was saved with, and an empty
   value on a DELETED tombstone. Migration: an implementor keeps the transition

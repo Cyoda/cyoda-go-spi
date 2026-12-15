@@ -56,12 +56,3 @@ func TestCompareTemporal(t *testing.T) {
 		}
 	}
 }
-
-func TestNumericFloatNoStringParse(t *testing.T) {
-	if _, ok := NumericFloat("20"); ok {
-		t.Error("NumericFloat must NOT parse strings")
-	}
-	if f, ok := NumericFloat(float64(20)); !ok || f != 20 {
-		t.Errorf("NumericFloat(20.0) = (%v,%v)", f, ok)
-	}
-}

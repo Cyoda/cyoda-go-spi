@@ -1,9 +1,6 @@
 package spi
 
-import (
-	"encoding/json"
-	"time"
-)
+import "time"
 
 // ParseTemporalMillis parses an offset-bearing RFC3339 timestamp to floored
 // epoch-milliseconds. Returns ok=false for any input that is not full RFC3339
@@ -46,27 +43,4 @@ func CompareTemporal(op FilterOp, storedMs int64, storedOK bool, cmpMs int64, cm
 		return storedMs <= cmpMs
 	}
 	return false
-}
-
-// NumericFloat coerces genuine numeric Go types to float64. It deliberately does
-// NOT parse strings — this is the canonical numeric-leaf coercion both evaluators
-// use. Mirrors the sqlite plugin's toFloat64.
-func NumericFloat(v any) (float64, bool) {
-	switch n := v.(type) {
-	case float64:
-		return n, true
-	case float32:
-		return float64(n), true
-	case int:
-		return float64(n), true
-	case int64:
-		return float64(n), true
-	case json.Number:
-		f, err := n.Float64()
-		if err != nil {
-			return 0, false
-		}
-		return f, true
-	}
-	return 0, false
 }

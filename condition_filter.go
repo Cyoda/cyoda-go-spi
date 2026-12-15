@@ -76,10 +76,9 @@ import (
 //     operand to have: the comparisons, the ranges, and the text and pattern
 //     operators alike. [Prepare] rejects such a leaf, and with it the whole
 //     filter, with [ErrUnevaluableLeaf] wrapping [ErrOperandTypeMismatch].
-//   - The two presence operators, IS_NULL and NOT_NULL, take no operand and
-//     never read the declared set: they are decided purely from whether the
-//     stored value is present and non-null (see ExpandLeaf's kindUnary arm,
-//     which returns before declared is read).
+//   - The two presence operators, IS_NULL and NOT_NULL, take no operand, and
+//     the declared set decides nothing for them: the answer is whether the
+//     stored value is present and non-null.
 //
 // So a valid condition is refused as if the caller had sent a bad one. A
 // caller that cannot supply declared types should treat that as its own error

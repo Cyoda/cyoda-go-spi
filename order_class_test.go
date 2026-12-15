@@ -168,9 +168,9 @@ func TestResolveMetaField(t *testing.T) {
 	}
 }
 
-// TestIsTemporalMetaField pins the temporal routing derived from the meta
-// vocabulary — the predicate ConditionToFilter uses to decide whether a
-// lifecycle leaf is declared [ZonedDateTime] or [String]. It is deliberately NOT alias-aware: callers must
+// TestIsTemporalMetaField pins which meta fields the vocabulary orders as dates.
+// ConditionToFilter does not ask it: it declares a lifecycle leaf by
+// MetaField.Type. The function is deliberately NOT alias-aware: callers must
 // canonicalize "previousTransition" first, which is why the raw alias is
 // asserted false here.
 func TestIsTemporalMetaField(t *testing.T) {

@@ -74,6 +74,15 @@ const (
 // is at most LeafSuperset. An EQ test needs nothing more to exclude them: text
 // equal to the operand has the operand's type.
 //
+// A date, time or UUID leaf compares the value, not the text. A test of the
+// plain stored text can miss rows there ([LeafView.ParsesStoredText]): two
+// spellings of one value are two texts. A comparison of values that is coarser
+// than the operand, for example at microseconds, is a LeafSuperset only if it
+// rounds outward: a lower bound down, an upper bound up, an exclusive bound
+// made inclusive, and EQ turned into the range that holds the operand. This
+// applies to creationDate and lastUpdateTime too, where ParsesStoredText is
+// false: an operand may be finer than the precision the store stamps with.
+//
 // For a negative operator (NOT_EQUAL, the NOT_ and the INOT_ forms) the same
 // test errs the forbidden way. The operator matches every present value of
 // another type, so on [ZonedDateTime, String] NOT_CONTAINS "2024" matches the
@@ -127,8 +136,8 @@ type LeafView struct {
 //
 //   - String: Value is a string, compared in byte order.
 //   - Boolean: Value is a bool, compared with a stored boolean.
-//   - UUIDType: Value is a uuid.UUID, compared with stored text that parses as
-//     a UUID. The built-in id and transactionId hold a UUID in its canonical
+//   - UUIDType: Value is a uuid.UUID, compared with stored text that is a UUID
+//     in its 36-character hyphenated form, in either case. The built-in id and transactionId hold a UUID in its canonical
 //     form, so there it is also a comparison with the text of Value.String().
 //
 // Boolean and UUIDType have equality only: an ordering op on such an operand

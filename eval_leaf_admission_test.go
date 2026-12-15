@@ -37,6 +37,10 @@ func TestExpandLeaf_AdmissionTable(t *testing.T) {
 		{"operand on a field with no declared type", FilterEq, json.Number("1"), nil, nil, true},
 		{"range bounds of two types", FilterBetween, nil, []any{"2024-01-01", "zzz"}, []DataType{LocalDate, String}, true},
 		{"ordering on a uuid", FilterGt, "550e8400-e29b-41d4-a716-446655440000", nil, []DataType{UUIDType}, true},
+		{"uuid in braces", FilterEq, "{550e8400-e29b-41d4-a716-446655440000}", nil, []DataType{UUIDType}, true},
+		{"uuid as a urn", FilterEq, "urn:uuid:550e8400-e29b-41d4-a716-446655440000", nil, []DataType{UUIDType}, true},
+		{"uuid without hyphens", FilterEq, "550e8400e29b41d4a716446655440000", nil, []DataType{UUIDType}, true},
+		{"uuid between two other characters", FilterEq, "x7d444840-9dc0-11d1-b245-5ffdce74fad2y", nil, []DataType{UUIDType}, true},
 		{"range over booleans", FilterBetween, nil, []any{false, true}, []DataType{Boolean}, true},
 		{"number as a text fragment", FilterContains, json.Number("5"), nil, []DataType{String}, true},
 
@@ -47,6 +51,7 @@ func TestExpandLeaf_AdmissionTable(t *testing.T) {
 		{"date ordering on a date-or-text field", FilterGt, "2024-06-01", nil, []DataType{LocalDate, String}, false},
 		{"zoned date-time on a zoned field", FilterEq, "2024-01-01T00:00:00Z", nil, []DataType{ZonedDateTime}, false},
 		{"presence test on a NULL-only field", FilterIsNull, nil, nil, []DataType{Null}, false},
+		{"uppercase uuid on a uuid field", FilterEq, "550E8400-E29B-41D4-A716-446655440000", nil, []DataType{UUIDType}, false},
 		{"text on a text field", FilterEq, "a", nil, []DataType{String}, false},
 	}
 	for _, c := range cases {
@@ -93,6 +98,8 @@ func TestEvalLeaf_TypedMatching(t *testing.T) {
 		{"date ordering does not see stored text", FilterGt, "2024-06-01", []DataType{LocalDate, String}, `"hello"`, false},
 		{"negative operator over an untyped present value", FilterNe, json.Number("5"), []DataType{Integer}, `"hello"`, true},
 		{"negative operator over null", FilterNe, json.Number("5"), []DataType{Integer}, `null`, false},
+		{"uuid sees a stored uuid in the other case", FilterEq, "550e8400-e29b-41d4-a716-446655440000", []DataType{UUIDType}, `"550E8400-E29B-41D4-A716-446655440000"`, true},
+		{"uuid does not see a stored uuid in braces", FilterEq, "550e8400-e29b-41d4-a716-446655440000", []DataType{UUIDType}, `"{550e8400-e29b-41d4-a716-446655440000}"`, false},
 		{"number does not see a quoted number", FilterEq, json.Number("5"), []DataType{Integer}, `"5"`, false},
 		// A range compares only stored values of its bounds' type.
 		{"year range does not see a stored date", FilterBetween, []any{"2023", "2025"}, []DataType{Year, LocalDate}, `"2024-06-01"`, false},

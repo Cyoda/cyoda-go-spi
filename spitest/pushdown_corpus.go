@@ -102,7 +102,8 @@ var storedTexts = []string{
 	"😀", "😀a", "😁", "é", "é",
 	// Text that looks like a date or a time and is none.
 	"2024-13", "2024-02-30", "24:00", "999",
-	// One UUID in every spelling the kernel reads, and others, three of them
+	// One UUID in both cases and in three forms that are no UUID to the
+	// kernel (braces, a urn, bare digits), and others, three of them
 	// time-based.
 	corpusUUID, "550E8400-E29B-41D4-A716-446655440000", "{550e8400-e29b-41d4-a716-446655440000}",
 	"urn:uuid:550e8400-e29b-41d4-a716-446655440000", "550e8400e29b41d4a716446655440000", otherUUID,
@@ -1110,8 +1111,8 @@ func metaLeaves(anchor spi.EntityMeta) []spi.Filter {
 	ids := map[string]string{"id": anchor.ID, "transactionId": anchor.TransactionID}
 	for _, field := range slices.Sorted(maps.Keys(ids)) {
 		id := ids[field]
-		// The anchor's own id in three spellings, and one that no entity has.
-		for _, s := range []string{id, strings.ToUpper(id), "urn:uuid:" + id, otherUUID} {
+		// The anchor's own id in both cases, and one that no entity has.
+		for _, s := range []string{id, strings.ToUpper(id), otherUUID} {
 			out = append(out, metaLeaf(spi.FilterEq, field, s), metaLeaf(spi.FilterNe, field, s))
 		}
 	}

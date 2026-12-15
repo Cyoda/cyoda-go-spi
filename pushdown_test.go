@@ -514,9 +514,18 @@ func TestPlanPushdown_NegativeTextAmongDatesIsNotPushed(t *testing.T) {
 		t.Error("the re-check of CONTAINS must drop the date-time and keep the text")
 	}
 
-	for _, op := range []FilterOp{FilterNe, FilterINe,
-		FilterNotContains, FilterINotContains, FilterNotStartsWith, FilterINotStartsWith, FilterNotEndsWith, FilterINotEndsWith} {
-		leaf := dataLeaf(op, "2024", ZonedDateTime, String)
+	for _, tc := range []struct {
+		op      FilterOp
+		operand string
+		// loses: a test of the plain stored text is false for the date-time.
+		loses bool
+	}{
+		{FilterNe, "2024", false}, {FilterINe, "2024", false},
+		{FilterNotContains, "2024", true}, {FilterINotContains, "2024", true},
+		{FilterNotStartsWith, "2024", true}, {FilterINotStartsWith, "2024", true},
+		{FilterNotEndsWith, "Z", true}, {FilterINotEndsWith, "Z", true},
+	} {
+		op, leaf := tc.op, dataLeaf(tc.op, tc.operand, ZonedDateTime, String)
 		for _, f := range []Filter{leaf, pushGroup(FilterAnd, positive, leaf), pushGroup(FilterOr, positive, leaf)} {
 			plan, err := PlanPushdown(f, func(l LeafView) LeafClass {
 				if l.Op == op {
@@ -531,7 +540,7 @@ func TestPlanPushdown_NegativeTextAmongDatesIsNotPushed(t *testing.T) {
 				t.Errorf("%s: a filter with a negative leaf has no residual", op)
 			}
 		}
-		if !mustPrepare(t, leaf).Match([]byte(instant), EntityMeta{}) {
+		if tc.loses && !mustPrepare(t, leaf).Match([]byte(instant), EntityMeta{}) {
 			t.Errorf("%s: the kernel does not match a date-time, which is not text", op)
 		}
 	}

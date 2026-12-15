@@ -13,7 +13,8 @@ import (
 //   - the date or time type [ClassifyTemporalString] gives s, if the field
 //     declares it;
 //   - else String, if the field declares it;
-//   - else UUIDType, if the field declares it and uuid.Parse accepts s;
+//   - else UUIDType, if the field declares it and s is a UUID in its
+//     36-character hyphenated form, in either case;
 //   - else none: ok is false.
 //
 // So on [LocalDate, String] "2024-06-01" is a LocalDate and "hello" a String,
@@ -34,6 +35,9 @@ type typedString struct {
 	temporal TemporalValue
 	id       uuid.UUID
 }
+
+// hyphenatedUUIDLen is the length of a UUID written 8-4-4-4-12.
+const hyphenatedUUIDLen = 36
 
 // stringTypeOf is [StringTypeOf] that also keeps the value it parsed, so a
 // caller does not parse s twice.
@@ -58,8 +62,13 @@ func stringTypeOf(s string, declared []DataType) (typedString, bool) {
 		return typedString{typ: String}, true
 	}
 	if hasUUID {
-		if id, err := uuid.Parse(s); err == nil {
-			return typedString{typ: UUIDType, id: id}, true
+		// uuid.Parse also reads braces, a urn and bare digits, and does not
+		// look at the two outer characters of a 38-character string. Only the
+		// hyphenated form has this length.
+		if len(s) == hyphenatedUUIDLen {
+			if id, err := uuid.Parse(s); err == nil {
+				return typedString{typ: UUIDType, id: id}, true
+			}
 		}
 	}
 	return typedString{}, false

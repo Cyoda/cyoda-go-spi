@@ -48,7 +48,8 @@ MAINTAINING.md.
   unquoted boolean for a string operator, an unquoted number on a text field,
   coarse operands on `creationDate`, operands of another precision on a date
   field, string operators on a date field, an empty suffix, other spellings
-  of a UUID, and a `[0]` position on a value that is no array.
+  of a UUID, a `[0]` position on a value that is no array, and text
+  operands that hold U+0000 on a data field and on `state`.
   Breaking because the cases fail on an implementor whose pushed predicate
   loses such a row. Migration: push only a predicate that selects every row
   the kernel matches (`PlanPushdown`), and re-check the rest.

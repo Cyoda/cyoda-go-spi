@@ -388,6 +388,9 @@ func describeOperand(v any) string {
 type pushdownCase struct {
 	name   string
 	stored []string // raw JSON values
+	// states are the entity states of the stored values, in their order;
+	// every state is "available" when states is nil.
+	states []string
 	checks []pushdownCheck
 }
 
@@ -610,14 +613,70 @@ var namedPushdownCases = []pushdownCase{
 				presenceLeaf(spi.FilterIsNull, "PositionOfANonArray.a[0]")), []string{`{"a":5}`, `{"a":"x"}`, `{"a":{"0":5}}`, `{}`}},
 		},
 	},
+	{
+		// A text operand may hold U+0000, which no stored text holds. Text
+		// compares byte by byte, so "b" < "b\x00" < "ba", and no stored text
+		// equals, contains, starts with or ends with an operand that holds
+		// U+0000. A backend that cuts the operand at U+0000 compares with
+		// "b", "a" or "": the checks then lose a row or gain one. The state
+		// of each value is a text of its own, for the same tests on a
+		// metadata field: "a", "ab", "b", "ba" and "be".
+		name:   "TextOperandHoldingNUL",
+		stored: []string{`"a"`, `"ab"`, `"b"`, `"ba"`, `"c"`},
+		states: []string{"a", "ab", "b", "ba", "be"},
+		checks: []pushdownCheck{
+			{groupOf(spi.FilterAnd, compareLeaf(spi.FilterStartsWith, "TextOperandHoldingNUL", "b", spi.String),
+				groupOf(spi.FilterNot, compareLeaf(spi.FilterEq, "TextOperandHoldingNUL", "b\x00", spi.String))), []string{`"b"`, `"ba"`}},
+			{groupOf(spi.FilterOr, compareLeaf(spi.FilterEq, "TextOperandHoldingNUL", "b\x00", spi.String),
+				compareLeaf(spi.FilterEq, "TextOperandHoldingNUL", "c", spi.String)), []string{`"c"`}},
+			{compareLeaf(spi.FilterLt, "TextOperandHoldingNUL", "b\x00", spi.String), []string{`"a"`, `"ab"`, `"b"`}},
+			{compareLeaf(spi.FilterLte, "TextOperandHoldingNUL", "b\x00", spi.String), []string{`"a"`, `"ab"`, `"b"`}},
+			{compareLeaf(spi.FilterGt, "TextOperandHoldingNUL", "b\x00", spi.String), []string{`"ba"`, `"c"`}},
+			{compareLeaf(spi.FilterGte, "TextOperandHoldingNUL", "b\x00", spi.String), []string{`"ba"`, `"c"`}},
+			{groupOf(spi.FilterAnd, compareLeaf(spi.FilterContains, "TextOperandHoldingNUL", "b", spi.String),
+				groupOf(spi.FilterNot, compareLeaf(spi.FilterContains, "TextOperandHoldingNUL", "b\x00", spi.String))), []string{`"ab"`, `"b"`, `"ba"`}},
+			{groupOf(spi.FilterAnd, compareLeaf(spi.FilterStartsWith, "TextOperandHoldingNUL", "a", spi.String),
+				groupOf(spi.FilterNot, compareLeaf(spi.FilterStartsWith, "TextOperandHoldingNUL", "a\x00", spi.String))), []string{`"a"`, `"ab"`}},
+			{groupOf(spi.FilterAnd, compareLeaf(spi.FilterEndsWith, "TextOperandHoldingNUL", "b", spi.String),
+				groupOf(spi.FilterNot, compareLeaf(spi.FilterEndsWith, "TextOperandHoldingNUL", "\x00b", spi.String))), []string{`"ab"`, `"b"`}},
+			{rangeLeaf(spi.FilterBetween, "TextOperandHoldingNUL", "a\x00", "b\x00", spi.String), []string{`"ab"`, `"b"`}},
+			{rangeLeaf(spi.FilterBetweenInclusive, "TextOperandHoldingNUL", "a\x00", "b\x00", spi.String), []string{`"ab"`, `"b"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "TextOperandHoldingNUL"),
+				metaLeaf(spi.FilterGt, "state", "ab"),
+				groupOf(spi.FilterNot, metaLeaf(spi.FilterEq, "state", "b\x00"))), []string{`"b"`, `"ba"`, `"c"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "TextOperandHoldingNUL"),
+				metaLeaf(spi.FilterLt, "state", "b\x00")), []string{`"a"`, `"ab"`, `"b"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "TextOperandHoldingNUL"),
+				metaLeaf(spi.FilterLte, "state", "b\x00")), []string{`"a"`, `"ab"`, `"b"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "TextOperandHoldingNUL"),
+				metaLeaf(spi.FilterGt, "state", "b\x00")), []string{`"ba"`, `"c"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "TextOperandHoldingNUL"),
+				metaLeaf(spi.FilterGte, "state", "b\x00")), []string{`"ba"`, `"c"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "TextOperandHoldingNUL"),
+				metaLeaf(spi.FilterContains, "state", "b"),
+				groupOf(spi.FilterNot, metaLeaf(spi.FilterContains, "state", "b\x00"))), []string{`"ab"`, `"b"`, `"ba"`, `"c"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "TextOperandHoldingNUL"),
+				metaLeaf(spi.FilterStartsWith, "state", "a"),
+				groupOf(spi.FilterNot, metaLeaf(spi.FilterStartsWith, "state", "a\x00"))), []string{`"a"`, `"ab"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "TextOperandHoldingNUL"),
+				metaLeaf(spi.FilterEndsWith, "state", "e"),
+				groupOf(spi.FilterNot, metaLeaf(spi.FilterEndsWith, "state", "\x00e"))), []string{`"c"`}},
+			{groupOf(spi.FilterAnd, presenceLeaf(spi.FilterNotNull, "TextOperandHoldingNUL"),
+				metaRangeLeaf(spi.FilterBetween, "state", "a\x00", "b\x00")), []string{`"ab"`, `"b"`}},
+		},
+	},
 }
 
 // namedPushdownDocs are the documents of cases.
 func namedPushdownDocs(cases []pushdownCase) []pushdownDoc {
 	var docs []pushdownDoc
 	for _, c := range cases {
-		for _, raw := range c.stored {
-			docs = append(docs, pushdownDoc{path: c.name, raw: raw, state: "available"})
+		for i, raw := range c.stored {
+			state := "available"
+			if c.states != nil {
+				state = c.states[i]
+			}
+			docs = append(docs, pushdownDoc{path: c.name, raw: raw, state: state})
 		}
 	}
 	return docs
@@ -738,6 +797,8 @@ func textOperands() []pushdownOperand {
 			timeUUID: timeUUID,
 		})
 	}
+	// No stored text holds U+0000, and an operand may.
+	out = append(out, pushdownOperand{value: "b\x00"}, pushdownOperand{value: "\x00"})
 	for _, t := range storedTemporals {
 		for _, s := range t.texts {
 			out = append(out, pushdownOperand{value: s, number: t.typ == spi.Year, isTemporal: true, temporal: t.typ})
@@ -1139,6 +1200,7 @@ func pushdownFuzzSeeds() []pushdownFuzzInput {
 		seed(spi.FilterGte, "v", "2024-01-01T00:00:00.0005Z", "", true, spi.ZonedDateTime),
 		seed(spi.FilterContains, "v", "a%", "", true, spi.String),
 		seed(spi.FilterStartsWith, "v", "\U0010FFFF", "", true, spi.String),
+		seed(spi.FilterLt, "v", "b\x00", "", true, spi.String),
 		seed(spi.FilterEndsWith, "v", "", "", true, spi.String),
 		seed(spi.FilterIsNull, "v", "", "", true, spi.String),
 		seed(spi.FilterNotNull, "a.b", "", "", true, spi.LocalDate),
@@ -1161,10 +1223,11 @@ func pushdownFuzzSeeds() []pushdownFuzzInput {
 }
 
 // fuzzPushdownFilter builds the filter of one input, or reports false for an
-// operand no request can carry: text that is not UTF-8 or holds U+0000.
+// operand no request can carry: text that is not UTF-8. Text that holds U+0000
+// is an operand like any other.
 func fuzzPushdownFilter(in pushdownFuzzInput) (spi.Filter, bool) {
 	for _, s := range []string{in.a, in.b} {
-		if !utf8.ValidString(s) || strings.ContainsRune(s, 0) {
+		if !utf8.ValidString(s) {
 			return spi.Filter{}, false
 		}
 	}

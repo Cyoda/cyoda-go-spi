@@ -284,7 +284,7 @@ func TestPushdownCorpus_LongLiteralsAreAbbreviated(t *testing.T) {
 }
 
 // A fuzz input becomes a filter only when its operands can be sent: text that
-// is valid UTF-8 without U+0000, and an unquoted operand that is a JSON value.
+// is valid UTF-8, U+0000 included, and an unquoted operand that is a JSON value.
 func TestPushdownCorpus_FuzzFilter(t *testing.T) {
 	seen := map[string]bool{}
 	for _, s := range pushdownFuzzSeeds() {
@@ -303,9 +303,14 @@ func TestPushdownCorpus_FuzzFilter(t *testing.T) {
 	for _, declared := range fuzzDeclared {
 		require.True(t, seen[describeDeclared(declared)], "no seed has the declared types %s", describeDeclared(declared))
 	}
-	for _, bad := range []string{"\x00", "a\x00b", "\xff"} {
+	for _, bad := range []string{"\xff", "a\xffb"} {
 		_, ok := fuzzPushdownFilter(pushdownFuzzInput{a: bad, b: "1"})
 		require.False(t, ok, "%q", bad)
+	}
+	for _, nul := range []string{"\x00", "a\x00b"} {
+		f, ok := fuzzPushdownFilter(pushdownFuzzInput{a: nul, b: "1", quoted: true})
+		require.True(t, ok, "%q", nul)
+		require.Equal(t, nul, f.Value)
 	}
 	f, ok := fuzzPushdownFilter(pushdownFuzzInput{a: "+5", b: "1"})
 	require.True(t, ok)

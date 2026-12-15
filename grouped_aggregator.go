@@ -88,6 +88,9 @@ type GroupedAggregationsOptions struct {
 
 // GroupKeyEntry is one (path, value) pair in a bucket's key.
 type GroupKeyEntry struct {
+	// Path names the dimension of the request the entry belongs to: "state"
+	// for GroupExprState, and GroupExpr.Path unchanged, so without a "$."
+	// prefix, for GroupExprDataPath.
 	Path string
 	// Value is the typed key [GroupKeyValue] gives: a json.Number in the
 	// spelling of [CanonicalNumberKey], a bool, a string (text, or a date or

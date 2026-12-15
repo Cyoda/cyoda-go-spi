@@ -297,6 +297,20 @@ func TestCompareGroupKeyValue_Order(t *testing.T) {
 			}
 		}
 	}
+	// What is no key comes after every key, and none of it is ordered.
+	noKeys := []any{json.Number("x"), 5}
+	for _, a := range noKeys {
+		for _, b := range want {
+			if after, before := spi.CompareGroupKeyValue(a, b), spi.CompareGroupKeyValue(b, a); after != 1 || before != -1 {
+				t.Errorf("CompareGroupKeyValue(%#v, %#v) = %d, reversed %d; want 1 and -1", a, b, after, before)
+			}
+		}
+		for _, b := range noKeys {
+			if got := spi.CompareGroupKeyValue(a, b); got != 0 {
+				t.Errorf("CompareGroupKeyValue(%#v, %#v) = %d, want 0", a, b, got)
+			}
+		}
+	}
 	got := []any{"b", json.Number("10"), nil, true, json.Number("9"), false, "a"}
 	slices.SortFunc(got, spi.CompareGroupKeyValue)
 	if want := []any{nil, false, true, json.Number("9"), json.Number("10"), "a", "b"}; !slices.Equal(got, want) {

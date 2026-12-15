@@ -104,10 +104,12 @@ MAINTAINING.md.
   returns an error wrapping `ErrStaleSchema`, or declines. `GroupExpr` can no
   longer be compared with `==`. The new conformance subtests
   `GroupedAggregator/TypedKeys/*` compare a native grouping with these groups,
-  Go type included, and accept a declined request. Migration: return the keys
-  `GroupKeyValue` defines, with `CanonicalNumberKey` for a number, and decline
-  with `ErrAggregationNotPushdownable` every path the query language cannot
-  group so exactly.
+  Go type and `GroupKeyEntry.Path` included, and accept a declined request.
+  `Path` is `"state"` for the state and `GroupExpr.Path` unchanged for a data
+  path. Migration: return the keys `GroupKeyValue` defines, with
+  `CanonicalNumberKey` for a number, and decline with
+  `ErrAggregationNotPushdownable` every path the query language cannot group
+  so exactly.
 - **`NumericFloat` is removed.** It had no caller (notified:
   cyoda/cyoda-go-cassandra#126). Migration: use `JSONNumberFloat64` or a
   type switch.
@@ -187,8 +189,9 @@ MAINTAINING.md.
   of one group-by dimension for an entity: its state, or the value at a data
   path under the types `GroupExpr.Declared` names. The engine's tally and a
   plugin that groups in process key their buckets with it. An `EQUALS` with a
-  key that is not nil selects exactly the stored values of its group. A stored
-  date or time that the declared types do not cover is refused with
+  key that is not nil selects exactly the stored values of its group, provided
+  that the declared types cover those values, as the newest schema does. A
+  stored date or time that the declared types do not cover is refused with
   `ErrStaleSchema`.
 - **`CanonicalNumberKey`, `TemporalValue.Canonical`, `CompareGroupKeyValue`**:
   the one spelling of a number and of a date or time in a group key, and the

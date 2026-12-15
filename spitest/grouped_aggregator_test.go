@@ -37,7 +37,11 @@ func TestGroupedKeyCases_MatchGroupKeyValue(t *testing.T) {
 					keys[i] = key
 				}
 				name := describeKey(keys)
-				tally[name] = bucket(tally[name].Count+1, keys...)
+				b := bucket(tally[name].Count+1, keys...)
+				for i, g := range c.groupBy {
+					b.GroupKey[i].Path = groupKeyPath(g)
+				}
+				tally[name] = b
 			}
 			if c.stale {
 				require.ErrorIs(t, firstErr, spi.ErrStaleSchema)
@@ -93,6 +97,32 @@ func TestGroupedKeyCase_Compare(t *testing.T) {
 		t.Run(a.name, func(t *testing.T) {
 			declined, problem := c.compare(a.buckets, a.err)
 			require.Equal(t, a.declined, declined)
+			require.Equal(t, a.ok, problem == "", "problem: %s", problem)
+		})
+	}
+}
+
+// Every entry of a key names its own dimension: "state" for the state, the
+// request's path for a data path.
+func TestGroupedKeyCase_ComparePaths(t *testing.T) {
+	c := groupedKeyCase{
+		groupBy: []spi.GroupExpr{{Kind: spi.GroupExprState}, {Kind: spi.GroupExprDataPath, Path: "a.b"}},
+		want:    []groupedKeyWant{{1, []any{"open", "x"}}},
+	}
+	for _, a := range []struct {
+		name, first, second string
+		ok                  bool
+	}{
+		{"the request's paths", "state", "a.b", true},
+		{"swapped", "a.b", "state", false},
+		{"empty", "", "", false},
+		{"an empty path for the state", "", "a.b", false},
+		{"a path with a leader", "state", "$.a.b", false},
+	} {
+		t.Run(a.name, func(t *testing.T) {
+			_, problem := c.compare([]spi.GroupedAggregateBucket{{Count: 1, GroupKey: []spi.GroupKeyEntry{
+				{Path: a.first, Value: "open"}, {Path: a.second, Value: "x"},
+			}}}, nil)
 			require.Equal(t, a.ok, problem == "", "problem: %s", problem)
 		})
 	}

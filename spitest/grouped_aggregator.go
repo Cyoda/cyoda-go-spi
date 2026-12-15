@@ -166,8 +166,9 @@ var groupedKeyCases = []groupedKeyCase{
 
 // compare judges a backend's answer to c. declined is true when the backend
 // leaves the request to the caller's tally. problem is "" when the answer is
-// right: c's groups in any order, each key of the same Go type and value, a
-// declined request, or [spi.ErrStaleSchema] where c is stale.
+// right: c's groups in any order, each key of the same Go type and value with
+// each entry at the path of its dimension, a declined request, or
+// [spi.ErrStaleSchema] where c is stale.
 func (c groupedKeyCase) compare(got []spi.GroupedAggregateBucket, err error) (declined bool, problem string) {
 	if errors.Is(err, spi.ErrAggregationNotPushdownable) {
 		if len(got) > 0 {
@@ -195,6 +196,12 @@ func (c groupedKeyCase) compare(got []spi.GroupedAggregateBucket, err error) (de
 	seen := make(map[string]bool, len(got))
 	for _, b := range got {
 		key := describeKey(bucketKey(b))
+		// A key of another length is no group of c, which is reported below.
+		for i, e := range b.GroupKey[:min(len(b.GroupKey), len(c.groupBy))] {
+			if path := groupKeyPath(c.groupBy[i]); e.Path != path {
+				problems = append(problems, fmt.Sprintf("entry %d of the key %s has the path %q, want %q", i, key, e.Path, path))
+			}
+		}
 		count, ok := want[key]
 		switch {
 		case !ok:
@@ -215,6 +222,14 @@ func (c groupedKeyCase) compare(got []spi.GroupedAggregateBucket, err error) (de
 		return false, ""
 	}
 	return false, strings.Join(problems, "\n") + "\ngot: " + describeGroups(got)
+}
+
+// groupKeyPath is the [spi.GroupKeyEntry.Path] of the dimension g.
+func groupKeyPath(g spi.GroupExpr) string {
+	if g.Kind == spi.GroupExprState {
+		return "state"
+	}
+	return g.Path
 }
 
 // bucketKey returns the key values of b.

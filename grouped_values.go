@@ -36,8 +36,14 @@ import (
 // g.Declared does not hold is text if g.Declared holds String; if it does not,
 // its key depends on a newer schema, and the error wraps [ErrStaleSchema].
 //
-// For every key but nil, an EQUALS with the key on the same path selects
-// exactly the stored values of its group.
+// An EQUALS with a key that is not nil, on the same path and g.Declared,
+// selects exactly the stored values of its group, provided that g.Declared
+// covers them: it holds a numeric type that admits the number
+// ([AdmitsNumeric]), Boolean for a boolean, or a type that [StringTypeOf]
+// gives the string. The newest schema covers every stored value. Under an
+// older one the key is the same, but the EQUALS can be refused, as for the
+// text "hello" on [Year, LocalDate], or select nothing, as for 7.5 on
+// [Integer].
 //
 // The key is nil whenever the error is not. No error repeats the stored
 // string.

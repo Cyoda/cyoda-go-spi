@@ -26,6 +26,8 @@ func TestJSONNumberFloat64(t *testing.T) {
 		{"next to the limit, above", "1.79769313486231580794e308", math.Inf(1)},
 		{"beyond float64, negative", "-1e400", math.Inf(-1)},
 		{"subnormal", "1e-320", 1e-320},
+		{"nearer to the smallest subnormal than to 0", "3e-324", 5e-324},
+		{"nearer to 0 than to the smallest subnormal", "2.4e-324", 0},
 		{"below the smallest subnormal", "1e-400", 0},
 		{"below the smallest subnormal, negative", "-1e-400", math.Copysign(0, -1)},
 		// strconv.ParseFloat reads at most five digits of a written exponent.

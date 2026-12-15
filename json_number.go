@@ -4,7 +4,8 @@ import "strconv"
 
 // JSONNumberFloat64 is the float64 a JSON number literal stands for: the
 // nearest float64 to its value (ties to even), infinite beyond float64's
-// range, and zero, with the literal's sign, below its smallest subnormal.
+// range, and zero, with the literal's sign, when the value is nearer to 0
+// than to the smallest subnormal.
 //
 // It is the reading of a stored number that the engine's grouped-statistics
 // tally uses, and every aggregate a storage plugin computes natively must

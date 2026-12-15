@@ -65,6 +65,13 @@ MAINTAINING.md.
 - **`LimitNumericCondition`**: rewrites a numeric condition whose operand is
   beyond a backend's numeric type into one within its limits, or decides it.
   `Decimal.ExponentString` writes such an operand without expanding it.
+- **`AggregateAccumulator`**: one definition of sum, average, minimum,
+  maximum and sample standard deviation over float64 samples, for a plugin
+  that aggregates in process and for the engine's tally. A result is finite
+  whenever the true one is: the running values are kept in units of a power
+  of two above the largest sample, so neither a sum on the way to an average
+  nor a square in the standard deviation decides the answer by leaving
+  float64.
 - **`spitest.PushdownSoundness` and `spitest.FuzzPushdown`** compare a
   plugin's pushed predicate, its `Search` and the kernel over a fixed corpus
   and the filters built from it. `spitest.PushdownStoredNumbers` returns the

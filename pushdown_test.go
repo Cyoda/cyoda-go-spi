@@ -596,3 +596,56 @@ func TestPlanPushdown_ViewIsACopy(t *testing.T) {
 		})
 	}
 }
+
+// SelectsEmptyText is the answer of the kernel's own text comparison for the
+// empty text: the kernel does match a stored "" in a data field.
+func TestLeafView_SelectsEmptyText(t *testing.T) {
+	const id = "7d444840-9dc0-11d1-b245-5ffdce74fad2"
+	for _, tc := range []struct {
+		name   string
+		filter Filter
+		want   bool
+	}{
+		{"EQ empty", dataLeaf(FilterEq, "", String), true},
+		{"EQ", dataLeaf(FilterEq, "a", String), false},
+		{"LT", dataLeaf(FilterLt, "a", String), true},
+		{"LT empty", dataLeaf(FilterLt, "", String), false},
+		{"LTE", dataLeaf(FilterLte, "a", String), true},
+		{"LTE empty", dataLeaf(FilterLte, "", String), true},
+		{"GT", dataLeaf(FilterGt, "a", String), false},
+		{"GT empty", dataLeaf(FilterGt, "", String), false},
+		{"GTE", dataLeaf(FilterGte, "a", String), false},
+		{"GTE empty", dataLeaf(FilterGte, "", String), true},
+		{"CONTAINS empty", dataLeaf(FilterContains, "", String), true},
+		{"CONTAINS", dataLeaf(FilterContains, "a", String), false},
+		{"STARTS_WITH empty", dataLeaf(FilterStartsWith, "", String), true},
+		{"STARTS_WITH", dataLeaf(FilterStartsWith, "a", String), false},
+		{"ENDS_WITH empty", dataLeaf(FilterEndsWith, "", String), true},
+		{"ENDS_WITH", dataLeaf(FilterEndsWith, "a", String), false},
+		{"BETWEEN from empty", rangeLeaf(FilterBetween, "", "b", String), false},
+		{"BETWEEN_INCLUSIVE from empty", rangeLeaf(FilterBetweenInclusive, "", "b", String), true},
+		{"BETWEEN_INCLUSIVE", rangeLeaf(FilterBetweenInclusive, "a", "b", String), false},
+		{"uuid", dataLeaf(FilterEq, id, UUIDType), false},
+		{"number", dataLeaf(FilterLt, json.Number("5"), Integer), false},
+		{"number range", rangeLeaf(FilterBetween, json.Number("1"), json.Number("2"), Integer), false},
+		{"date", dataLeaf(FilterLt, "2024-01-01", LocalDate), false},
+		{"boolean", dataLeaf(FilterEq, true, Boolean), false},
+	} {
+		if got := planLeaf(t, tc.filter).SelectsEmptyText(); got != tc.want {
+			t.Errorf("%s: SelectsEmptyText = %v, want %v", tc.name, got, tc.want)
+		}
+		p, err := Prepare(tc.filter)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := p.Match([]byte(`{"n":""}`), EntityMeta{}); got != tc.want {
+			t.Errorf("%s: the kernel matches a stored \"\" = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	// A presence test is no comparison with a text.
+	for _, op := range []FilterOp{FilterIsNull, FilterNotNull} {
+		if planLeaf(t, dataLeaf(op, nil, String)).SelectsEmptyText() {
+			t.Errorf("%s: SelectsEmptyText = true, want false", op)
+		}
+	}
+}

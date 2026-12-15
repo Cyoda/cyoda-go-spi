@@ -2,6 +2,7 @@ package spi
 
 import (
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -97,7 +98,9 @@ const (
 // state, transitionForLatestSave or transactionId is an absent value: IS_NULL
 // matches it and nothing else does. A backend that stores it as an empty text
 // reads that text as absent in every leaf, not only in a presence test: it
-// sorts before every other text and starts with the empty operand.
+// sorts before every other text and starts with the empty operand
+// ([LeafView.SelectsEmptyText]). A date operand may be finer than the units the
+// store's column has ([StoredInstantCondition]).
 type LeafView struct {
 	Kind   LeafKind
 	Op     FilterOp
@@ -189,6 +192,29 @@ func (l LeafView) ParsesStoredText() bool {
 // may err" on [LeafView] for the class such a leaf may have.
 func (l LeafView) TextAmongDates() bool {
 	return l.OperandType == String && slices.ContainsFunc(l.Declared, isTemporalSubtype)
+}
+
+// SelectsEmptyText reports whether the leaf's text comparison selects the empty
+// text. On a text column that holds an absent built-in field as the empty text
+// such a comparison selects absent values, so the query has to leave them out;
+// any other comparison leaves them out by itself. It is false for a leaf that
+// compares no text, a presence test among them.
+func (l LeafView) SelectsEmptyText() bool {
+	switch l.Kind {
+	case LeafStringOp: // every text contains, starts and ends with the empty one
+		return l.Operand == ""
+	case LeafCompare:
+		for _, c := range l.Others {
+			if operand, ok := c.Value.(string); ok {
+				return cmpResult(strings.Compare("", operand), l.Op)
+			}
+		}
+	case LeafBetween:
+		if r := l.StringRange; r != nil {
+			return rangeMatch(strings.Compare(r.Lo, ""), strings.Compare("", r.Hi), l.Op == FilterBetweenInclusive)
+		}
+	}
+	return false
 }
 
 // PushNode is one node of a pushed predicate: a FilterAnd or FilterOr group

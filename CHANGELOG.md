@@ -163,6 +163,17 @@ MAINTAINING.md.
   pushed predicate loses such a row (notified: cyoda/cyoda-go-cassandra#126).
   Migration: push only a predicate that selects every row the kernel matches
   (`PlanPushdown`), and re-check the rest.
+- **The conformance suite compares stored values of every kind with the
+  kernel.** `Searcher/Ordered/DataDates` and `Iterable/Ordered/DataDates` sort
+  a field of dates that also holds text, numbers and other values;
+  `Searcher/Ordered/Metadata` and `Iterable/Ordered/Metadata` sort by every
+  built-in field, with an empty state and transaction id as absent values;
+  `Searcher/MetaDatePrecision` compares two neighbouring stamps with operands
+  finer than they are; `GroupedAggregator/MixedValues` and
+  `GroupedAggregator/BoundCountsGroups` group by such a field, with a sum.
+  Breaking because the cases fail on an implementor that orders, compares or
+  groups such values in a way of its own. Migration: use the kernel's rules,
+  with the three functions under Added.
 
 ### Added
 
@@ -193,6 +204,14 @@ MAINTAINING.md.
   that the declared types cover those values, as the newest schema does. A
   stored date or time that the declared types do not cover is refused with
   `ErrStaleSchema`.
+- **`GroupKeyOfJSON`**: the key `GroupKeyValue` gives, from the JSON text of
+  the value alone, for a plugin whose query groups by the stored value.
+- **`StoredInstantCondition`**: a comparison of `creationDate` or
+  `lastUpdateTime` with an operand finer than the store's column, restated in
+  the column's units, which the caller names, so that it stays exact.
+- **`LeafView.SelectsEmptyText`**: whether a text comparison selects the empty
+  text, which a store that holds an absent built-in field as one has to leave
+  out.
 - **`CanonicalNumberKey`, `TemporalValue.Canonical`, `CompareGroupKeyValue`**:
   the one spelling of a number and of a date or time in a group key, and the
   order of group keys: nil, false, true, numbers by value, strings by bytes. A

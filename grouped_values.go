@@ -58,6 +58,21 @@ func GroupKeyValue(g GroupExpr, e *Entity) (any, error) {
 	if !ok {
 		return nil, nil
 	}
+	return dataGroupKey(g, res)
+}
+
+// GroupKeyOfJSON is the key [GroupKeyValue] gives an entity whose data holds
+// value, the JSON text of one value, at the data path g.Path. It is for a
+// plugin whose query groups by the stored value, or that keys a value inside
+// its query language. An empty value is an absent one.
+//
+// A key that is not nil is, as JSON text, a value with the same key.
+func GroupKeyOfJSON(g GroupExpr, value []byte) (any, error) {
+	return dataGroupKey(g, gjson.ParseBytes(value))
+}
+
+// dataGroupKey is the key of the stored value res in the data dimension g.
+func dataGroupKey(g GroupExpr, res gjson.Result) (any, error) {
 	switch res.Type {
 	case gjson.Number:
 		key, err := CanonicalNumberKey(res.Raw)

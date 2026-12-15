@@ -25,6 +25,8 @@ func runGroupedAggregatorSuite(t *testing.T, h Harness, tracker *skipTracker) {
 	runSubtest(t, h, tracker, "InTxRecordsNothing", testGroupedAggregatorInTxRecordsNothing)
 	runSubtest(t, h, tracker, "TenantIsolation", testGroupedAggregatorTenantIsolation)
 	runSubtest(t, h, tracker, "TypedKeys", testGroupedAggregatorTypedKeys(tracker))
+	runSubtest(t, h, tracker, "MixedValues", testGroupedAggregatorMixedValues)
+	runSubtest(t, h, tracker, "BoundCountsGroups", testGroupedAggregatorBoundCountsGroups)
 }
 
 // groupedKeyDoc is one stored document of a groupedKeyCase.

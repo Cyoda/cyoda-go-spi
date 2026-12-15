@@ -349,3 +349,31 @@ func TestAggregateSample(t *testing.T) {
 		})
 	}
 }
+
+// GroupKeyOfJSON keys a value's JSON text as GroupKeyValue keys the value in
+// its document.
+func TestGroupKeyOfJSON(t *testing.T) {
+	for _, tc := range groupKeyCases {
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(tc.data), &doc); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		g := spi.GroupExpr{Kind: spi.GroupExprDataPath, Path: "k", Declared: tc.declared}
+		got, err := spi.GroupKeyOfJSON(g, doc["k"])
+		if err != nil || got != tc.want {
+			t.Errorf("%s: GroupKeyOfJSON(%s) = %T %v, %v; want %T %v", tc.name, doc["k"], got, got, err, tc.want, tc.want)
+		}
+		text, err := json.Marshal(got)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if again, err := spi.GroupKeyOfJSON(g, text); err != nil || again != got {
+			t.Errorf("%s: the key of the key %s = %T %v, %v", tc.name, text, again, again, err)
+		}
+	}
+	g := spi.GroupExpr{Kind: spi.GroupExprDataPath, Path: "due.at", Declared: []spi.DataType{spi.Integer}}
+	got, err := spi.GroupKeyOfJSON(g, []byte(`"2024-01-01"`))
+	if !errors.Is(err, spi.ErrStaleSchema) || got != nil || !strings.Contains(err.Error(), `"due.at"`) {
+		t.Errorf("a date on an INTEGER path = %v, %v; want ErrStaleSchema that names the path", got, err)
+	}
+}

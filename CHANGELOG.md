@@ -72,6 +72,11 @@ MAINTAINING.md.
   of two above the largest sample, so neither a sum on the way to an average
   nor a square in the standard deviation decides the answer by leaving
   float64.
+- **`JSONNumberFloat64`**: the float64 a stored JSON number literal stands
+  for, correctly rounded, infinite beyond float64 and zero below its smallest
+  subnormal, read in full however long the literal and its exponent are. The
+  engine's grouped-statistics tally reads stored numbers with it, and a
+  plugin's native aggregate must agree with it.
 - **`spitest.PushdownSoundness` and `spitest.FuzzPushdown`** compare a
   plugin's pushed predicate, its `Search` and the kernel over a fixed corpus
   and the filters built from it. `spitest.PushdownStoredNumbers` returns the

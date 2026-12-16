@@ -80,17 +80,23 @@ MAINTAINING.md.
   `transitionForLatestSave` or `transactionId` is an absent value: `IS_NULL`
   matches it, so `transactionId IS_NULL` selects the writes outside a
   transaction, and no operator with an operand does, a negative one included.
-  `LeafView` has `OperandType`, `Declared` and `TextAmongDates`, which reports
-  a text comparison on a field that also declares a date or time type: a test
-  of the plain stored text also selects stored dates there, so such a leaf is
-  at most `LeafSuperset` unless the query excludes them. `PlanPushdown` still
-  hands no negative operator to the classifier. It no longer holds back a text
-  operator on `creationDate` or `lastUpdateTime`, which `Prepare` refuses on a
-  filter that `ConditionToFilter` builds. The `Searcher/Boundary` cases
-  `MixedTextAndDates`, `EmptyTransactionId` and `EmptyState` are new.
-  Migration: render the `UUID` condition on `id` and `transactionId` as its
-  canonical text, read an empty text in those columns as absent in every
-  predicate, and classify by `TextAmongDates`.
+  A built-in field's type is fixed: `Prepare` gives a meta leaf with an empty
+  `Declared` its `MetaField.Type` and refuses (`ErrUnevaluableLeaf`) one that
+  declares any other type, so no backend is handed `creationDate` as `STRING`
+  or `state` as a number. `IsTemporalMetaField` is removed; read
+  `ResolveMetaField(name).Type`. `LeafView` has `OperandType`, `Declared` and
+  `StoredTextSelectsDates`, which reports a text comparison other than `EQ` on
+  a field that also declares a date or time type: a test of the plain stored
+  text also selects stored dates there, so such a leaf is at most
+  `LeafSuperset` unless the query excludes them. `PlanPushdown` still hands no
+  negative operator to the classifier. It no longer holds back a text operator
+  on `creationDate` or `lastUpdateTime`, which `Prepare` refuses. The
+  `Searcher/Boundary` cases `MixedTextAndDates`, `EmptyTransactionId` and
+  `EmptyState` are new. Migration: render the `UUID` condition on `id` and
+  `transactionId` as its canonical text, read an empty text in those columns
+  as absent in every predicate, drop any branch for a built-in field declared
+  as a type its column does not hold, and classify a leaf for which
+  `StoredTextSelectsDates` is true `LeafSuperset`.
 - **Group keys are typed; `GroupExpr.Declared` added** (notified:
   cyoda/cyoda-go-cassandra#126). `GroupKeyEntry.Value` holds the stored value
   under its type and no longer its JSON text: a number is a `json.Number` in

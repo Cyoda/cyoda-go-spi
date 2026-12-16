@@ -13,9 +13,8 @@ import (
 // deterministic order and the field is unsortable, which is an error rather
 // than an arbitrary choice.
 //
-// Temporal data subtypes classify as [OrderTemporal] here so data-temporal
-// comparisons route to the temporal-aware pushdown. A sort on a field of one
-// date or time type uses that class too, with the type in [OrderSpec].Type:
+// Temporal data subtypes classify as [OrderTemporal]. A sort on a field of one
+// date or time type uses that class, with the type in [OrderSpec].Type:
 // the order of the stored text is not chronological ("...00.5Z" sorts before
 // "...00Z", and offsets misorder). A field that declares several string-kind
 // types (two date types, or a date and STRING) has no single chronological
@@ -97,8 +96,8 @@ type MetaField struct {
 // sortableMetaFields is the closed set of meta sort/filter keys (canonical
 // client names from the result envelope). Storage plugins map these to their
 // own physical columns. It is the single source of truth for the meta
-// vocabulary — callers derive temporal routing, declared types and field
-// validity from it rather than maintaining separate hardcoded sets.
+// vocabulary — callers derive ordering, declared types and field validity from
+// it rather than maintaining separate hardcoded sets.
 var sortableMetaFields = map[string]MetaField{
 	"state":                   {Source: SourceMeta, Path: "state", Kind: OrderText, Type: String},
 	"creationDate":            {Source: SourceMeta, Path: "creationDate", Kind: OrderTemporal, Type: ZonedDateTime},
@@ -137,13 +136,4 @@ func MetaFieldNames() []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// IsTemporalMetaField reports whether the given already-canonicalized meta
-// field name is classified as temporal. Note "already-canonicalized": the
-// "previousTransition" alias must be resolved to "transitionForLatestSave"
-// before calling — [ConditionToFilter] does that for lifecycle conditions.
-func IsTemporalMetaField(field string) bool {
-	mf, ok := ResolveMetaField(field)
-	return ok && mf.Kind == OrderTemporal
 }

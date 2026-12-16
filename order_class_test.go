@@ -128,18 +128,20 @@ func TestClassifyTypesFold_NilFoldIsClassifyType(t *testing.T) {
 }
 
 func TestResolveMetaField(t *testing.T) {
-	// All six canonical meta sort fields must resolve with exact Source, Path, and Kind.
-	// A copy-paste error on Kind (e.g. Text vs Temporal) will fail this table.
+	// All six canonical meta sort fields must resolve with exact Source, Path,
+	// Kind and Type. A copy-paste error on Kind (e.g. Text vs Temporal) or Type
+	// will fail this table.
 	cases := []struct {
 		name string
 		kind spi.OrderKind
+		typ  spi.DataType
 	}{
-		{"state", spi.OrderText},
-		{"creationDate", spi.OrderTemporal},
-		{"lastUpdateTime", spi.OrderTemporal},
-		{"transitionForLatestSave", spi.OrderText},
-		{"transactionId", spi.OrderText},
-		{"id", spi.OrderText},
+		{"state", spi.OrderText, spi.String},
+		{"creationDate", spi.OrderTemporal, spi.ZonedDateTime},
+		{"lastUpdateTime", spi.OrderTemporal, spi.ZonedDateTime},
+		{"transitionForLatestSave", spi.OrderText, spi.String},
+		{"transactionId", spi.OrderText, spi.UUIDType},
+		{"id", spi.OrderText, spi.UUIDType},
 	}
 	for _, c := range cases {
 		mf, ok := spi.ResolveMetaField(c.name)
@@ -156,6 +158,9 @@ func TestResolveMetaField(t *testing.T) {
 		if mf.Kind != c.kind {
 			t.Errorf("%s: Kind = %v, want %v", c.name, mf.Kind, c.kind)
 		}
+		if mf.Type != c.typ {
+			t.Errorf("%s: Type = %v, want %v", c.name, mf.Type, c.typ)
+		}
 	}
 
 	// Negative: unknown and nested paths must not resolve.
@@ -165,32 +170,6 @@ func TestResolveMetaField(t *testing.T) {
 	// A dotted name is not a map key — this enforces "no nested meta paths".
 	if _, ok := spi.ResolveMetaField("label.position.x"); ok {
 		t.Fatal("nested meta path must not resolve")
-	}
-}
-
-// TestIsTemporalMetaField pins which meta fields the vocabulary orders as dates.
-// ConditionToFilter does not ask it: it declares a lifecycle leaf by
-// MetaField.Type. The function is deliberately NOT alias-aware: callers must
-// canonicalize "previousTransition" first, which is why the raw alias is
-// asserted false here.
-func TestIsTemporalMetaField(t *testing.T) {
-	cases := []struct {
-		field string
-		want  bool
-	}{
-		{"creationDate", true},
-		{"lastUpdateTime", true},
-		{"state", false},
-		{"transitionForLatestSave", false},
-		{"transactionId", false},
-		{"id", false},
-		{"previousTransition", false}, // alias, must be canonicalized by the caller
-		{"nope", false},
-	}
-	for _, c := range cases {
-		if got := spi.IsTemporalMetaField(c.field); got != c.want {
-			t.Errorf("IsTemporalMetaField(%q) = %v, want %v", c.field, got, c.want)
-		}
 	}
 }
 

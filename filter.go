@@ -165,7 +165,9 @@ type Filter struct {
 	// schema for a data field, and for a meta field its one [MetaField].Type,
 	// whatever the model says. [ConditionToFilter] stamps both. The kernel
 	// admits the operand and types the stored values by them (see
-	// [ExpandLeaf]): a leaf with an operand on a field with no declared type,
-	// or NULL only, is refused.
+	// [ExpandLeaf]): a leaf with an operand on a data field with no declared
+	// type, or NULL only, is refused. A meta field's type is fixed: [Prepare]
+	// gives a meta leaf with an empty Declared its [MetaField].Type and refuses
+	// one that declares anything else.
 	Declared []DataType
 }

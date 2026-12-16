@@ -295,6 +295,12 @@ func genLeaf(r *rand.Rand) Filter {
 		// operand is admitted.
 		f.Declared = genDeclaredText[r.Intn(len(genDeclaredText))]
 	}
+	if f.Source == SourceMeta {
+		// A built-in field has its vocabulary type and no other: Prepare
+		// refuses any other Declared (TestPrepare_MetaLeafTypeIsTheVocabularys).
+		mf, _ := ResolveMetaField(f.Path)
+		f.Declared = []DataType{mf.Type}
+	}
 	if f.Op == FilterBetween || f.Op == FilterBetweenInclusive {
 		// Deliberately also emit the wrong arity sometimes: ExpandLeaf's arity
 		// error is a per-row non-match for frozen and an unevaluable leaf

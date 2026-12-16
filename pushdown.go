@@ -68,12 +68,12 @@ const (
 // row back. Every Op here is a positive operator or a presence test.
 //
 // A test of the plain stored text on a field that also declares a date or time
-// type ([LeafView.TextAmongDates]) errs the allowed way. It also selects stored
-// dates, which are text to the query language and no String to the kernel. A
-// backend may classify such a leaf LeafExact only if its query excludes every
-// stored string that StringTypeOf types as a date or time; otherwise the leaf
-// is at most LeafSuperset. An EQ test needs nothing more to exclude them: text
-// equal to the operand has the operand's type.
+// type errs the allowed way ([LeafView.StoredTextSelectsDates]). It also
+// selects stored dates, which are text to the query language and no String to
+// the kernel. A backend may classify such a leaf LeafExact only if its query
+// excludes every stored string that StringTypeOf types as a date or time;
+// otherwise the leaf is at most LeafSuperset. An EQ test needs nothing more to
+// exclude them: text equal to the operand has the operand's type.
 //
 // A date, time or UUID leaf compares the value, not the text. A test of the
 // plain stored text can miss rows there ([LeafView.ParsesStoredText]): two
@@ -178,20 +178,23 @@ type StringRange struct {
 // miss rows and is not even a [LeafSuperset]. It is false for a built-in field,
 // whose store holds a date as a date and a UUID in one spelling.
 //
-// [LeafView.TextAmongDates] is the opposite case: there the leaf compares text,
-// and a test of the stored text can only select too many rows. At most one of
-// the two is true.
+// [LeafView.StoredTextSelectsDates] is the opposite case: there the leaf
+// compares text, and a test of the stored text can only select too many rows.
+// At most one of the two is true.
 func (l LeafView) ParsesStoredText() bool {
 	return l.Source == SourceData && (l.OperandType == UUIDType || isTemporalSubtype(l.OperandType))
 }
 
-// TextAmongDates reports whether the leaf compares text (a text operator, or an
-// operand of type String) on a field that also declares a date or time type. It
-// applies only to the stored strings [StringTypeOf] types as String, and a test
-// of the plain stored text also selects stored dates: see "Which way a query
-// may err" on [LeafView] for the class such a leaf may have.
-func (l LeafView) TextAmongDates() bool {
-	return l.OperandType == String && slices.ContainsFunc(l.Declared, isTemporalSubtype)
+// StoredTextSelectsDates reports whether a test of the plain stored text
+// selects rows the kernel does not match: the leaf compares text (a text
+// operator, or an operand of type String) on a field that also declares a date
+// or time type, by any operator but EQ. Such a test also selects the stored
+// strings [StringTypeOf] types as a date or time, which are no String to the
+// kernel, so a backend whose query does not exclude them classifies the leaf
+// [LeafSuperset]. Under EQ text equal to the operand has the operand's type.
+// See "Which way a query may err" on [LeafView].
+func (l LeafView) StoredTextSelectsDates() bool {
+	return l.OperandType == String && l.Op != FilterEq && slices.ContainsFunc(l.Declared, isTemporalSubtype)
 }
 
 // SelectsEmptyText reports whether the leaf's text comparison selects the empty

@@ -462,7 +462,10 @@ func TestLeafView_OperandTypeAndDeclared(t *testing.T) {
 	}
 }
 
-func TestLeafView_TextAmongDates(t *testing.T) {
+// StoredTextSelectsDates is the one rule for a text leaf on a field that also
+// declares a date or time type: a test of the plain stored text selects the
+// stored dates too, except under EQUALS.
+func TestLeafView_StoredTextSelectsDates(t *testing.T) {
 	cases := []struct {
 		name   string
 		filter Filter
@@ -470,22 +473,23 @@ func TestLeafView_TextAmongDates(t *testing.T) {
 	}{
 		{"text operator beside a date-time type", dataLeaf(FilterContains, "2024", ZonedDateTime, String), true},
 		{"text operator with a date-shaped fragment", dataLeaf(FilterStartsWith, "2024-01-01", LocalDate, String), true},
-		{"plain text beside a date-time type", dataLeaf(FilterEq, "abc", ZonedDateTime, String), true},
-		{"plain text beside a year type", dataLeaf(FilterLt, "abc", Year, String), true},
+		{"text ordering beside a date-time type", dataLeaf(FilterGt, "abc", ZonedDateTime, String), true},
+		{"text ordering beside a year type", dataLeaf(FilterLt, "abc", Year, String), true},
 		{"text range beside a time type", rangeLeaf(FilterBetween, "a", "b", LocalTime, String), true},
-		{"instant beside String", dataLeaf(FilterEq, "2024-01-01T00:00:00Z", ZonedDateTime, String), false},
+		{"text equality beside a date-time type", dataLeaf(FilterEq, "abc", ZonedDateTime, String), false},
+		{"instant beside String", dataLeaf(FilterGt, "2024-01-01T00:00:00Z", ZonedDateTime, String), false},
 		{"date range beside String", rangeLeaf(FilterBetween, "2024-01-01", "2024-01-02", LocalDate, String), false},
 		{"presence", dataLeaf(FilterNotNull, nil, ZonedDateTime, String), false},
-		{"number beside dates and text", dataLeaf(FilterEq, json.Number("1"), Integer, LocalDate, String), false},
+		{"number beside dates and text", dataLeaf(FilterGt, json.Number("1"), Integer, LocalDate, String), false},
 		{"text operator on text only", dataLeaf(FilterContains, "2024", String), false},
-		{"plain text beside a number type", dataLeaf(FilterEq, "abc", Integer, String), false},
+		{"text ordering beside a number type", dataLeaf(FilterGt, "abc", Integer, String), false},
 		{"text operator on state", Filter{Op: FilterContains, Source: SourceMeta, Path: "state", Value: "x", Declared: []DataType{String}}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			v := planLeaf(t, tc.filter)
-			if got := v.TextAmongDates(); got != tc.want {
-				t.Errorf("TextAmongDates = %v, want %v", got, tc.want)
+			if got := v.StoredTextSelectsDates(); got != tc.want {
+				t.Errorf("StoredTextSelectsDates = %v, want %v", got, tc.want)
 			}
 			if tc.want && v.ParsesStoredText() {
 				t.Error("ParsesStoredText is true as well: the two state opposite errors of a text comparison")
@@ -500,7 +504,7 @@ func TestLeafView_TextAmongDates(t *testing.T) {
 // lose that date-time, which the kernel matches because a date-time is not
 // text, and no re-check brings a lost row back. So a negative operator is never
 // handed to the classifier, also where it would call everything exact.
-func TestPlanPushdown_NegativeTextAmongDatesIsNotPushed(t *testing.T) {
+func TestPlanPushdown_NegativeTextOnADateFieldIsNotPushed(t *testing.T) {
 	const instant, text = `{"n":"2024-01-01T00:00:00Z"}`, `{"n":"2024x"}`
 	positive := dataLeaf(FilterContains, "2024", ZonedDateTime, String)
 	plan, err := PlanPushdown(positive, func(LeafView) LeafClass { return LeafSuperset })

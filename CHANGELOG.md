@@ -97,7 +97,9 @@ MAINTAINING.md.
   one spelling per value, so `5`, `5.0` and `5e0` are one group and the text
   `"5"` is another; a boolean is a `bool`; a date or time is its canonical
   ISO-8601 text, a `ZONED_DATE_TIME` in UTC, so two offsets of one instant are
-  one group; other text is itself; null, an absent value, an object and an
+  one group (an instant whose year in UTC is outside 0000 to 9999 is written
+  at the offset of the fewest whole hours that brings it inside); other text
+  is itself; null, an absent value, an object and an
   array are nil. The caller fills `GroupExpr.Declared` with the types the
   schema declares at the path. A stored date or time whose type is not among
   them, where `STRING` is not either, has no key: a `GroupedAggregator`

@@ -463,9 +463,6 @@ func TestCompareGroupKeyValue_StringKindsByType(t *testing.T) {
 	})
 }
 
-// TestCompareGroupKeyValue_TotalOrder: on every dimension, over keys of every
-// kind, the order is total: a key equals only itself, reversing a pair
-// reverses its result, and it is transitive.
 // orderCase is a dimension and keys to order on it: the keys of stored values,
 // and the stored strings as they are, which need not be keys of the dimension.
 type orderCase struct {

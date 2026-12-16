@@ -214,7 +214,11 @@ MAINTAINING.md.
   out.
 - **`CanonicalNumberKey`, `TemporalValue.Canonical`, `CompareGroupKeyValue`**:
   the one spelling of a number and of a date or time in a group key, and the
-  order of group keys: nil, false, true, numbers by value, strings by bytes. A
+  order of the group keys of a dimension: nil, false, true, numbers by value,
+  then strings by meaning — ranked by their type on the dimension (YEAR,
+  YEAR_MONTH, LOCAL_DATE, LOCAL_DATE_TIME, ZONED_DATE_TIME, LOCAL_TIME,
+  STRING, UUID, then a string with no type on it), a date or time
+  chronologically at full precision, any other string by bytes. A
   number is written without an exponent unless that takes more than 20 zeros
   beyond its significant digits.
 - **`AggregateSample`**: the sample rule for a grouped request, the JSON

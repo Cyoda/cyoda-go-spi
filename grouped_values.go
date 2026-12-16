@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -153,14 +154,27 @@ const (
 	keyRankOther
 )
 
-// CompareGroupKeyValue is the order of two group keys of one dimension: nil,
-// then false, then true, then numbers by exact value, then strings by bytes.
-// It returns -1, 0 or 1.
+// CompareGroupKeyValue is the order of two group keys of the dimension g: nil,
+// then false, then true, then numbers by exact value, then strings. It returns
+// -1, 0 or 1, and 0 only for equal keys.
 //
-// a and b are keys as [GroupKeyValue] returns them: nil, a bool, a json.Number
-// or a string. Anything else, a json.Number that is no number included, comes
-// after every key and is equal to anything else that is no key.
-func CompareGroupKeyValue(a, b any) int {
+// Strings are ordered by meaning. On a data dimension a string has its type
+// among g.Declared ([StringTypeOf]), and strings are ranked by that type
+// first, in the order Year, YearMonth, LocalDate, LocalDateTime,
+// ZonedDateTime, LocalTime, String, UUIDType, and last a string with no type
+// on g. Within a date or time type they are ordered by value at full
+// precision ([TemporalValue.At]), so chronologically: "08:00:00Z" before
+// "08:00:00.5Z", and the keys at the year limits, which [TemporalValue.Canonical]
+// writes with an offset, before 0000 and after 9999 in UTC. Any other strings,
+// and the states of a state dimension, are ordered by their bytes. Two
+// distinct strings of equal value, which are no two keys of one dimension, are
+// ordered by their bytes, so the order stays total.
+//
+// a and b are keys as [GroupKeyValue] returns them for g: nil, a bool, a
+// json.Number or a string. Anything else, a json.Number that is no number
+// included, comes after every key and is equal to anything else that is no
+// key.
+func CompareGroupKeyValue(g GroupExpr, a, b any) int {
 	ra, na := groupKeyRank(a)
 	rb, nb := groupKeyRank(b)
 	if ra != rb {
@@ -170,9 +184,43 @@ func CompareGroupKeyValue(a, b any) int {
 	case keyRankNumber:
 		return na.Cmp(nb)
 	case keyRankString:
-		return strings.Compare(a.(string), b.(string))
+		return compareStringKeys(g, a.(string), b.(string))
 	}
 	return 0
+}
+
+// stringKeyTypeOrder is the order of the types of string keys. A string with
+// no type on the dimension comes after all of them.
+var stringKeyTypeOrder = []DataType{
+	Year, YearMonth, LocalDate, LocalDateTime, ZonedDateTime, LocalTime, String, UUIDType,
+}
+
+// compareStringKeys is the order of the string keys a and b of the dimension
+// g: by type, then by value within a date or time type, then by bytes.
+func compareStringKeys(g GroupExpr, a, b string) int {
+	if g.Kind == GroupExprState {
+		return strings.Compare(a, b)
+	}
+	ta, typedA := stringTypeOf(a, g.Declared)
+	tb, typedB := stringTypeOf(b, g.Declared)
+	if c := cmp.Compare(stringKeyTypeRank(ta.typ, typedA), stringKeyTypeRank(tb.typ, typedB)); c != 0 {
+		return c
+	}
+	if typedA && isTemporalSubtype(ta.typ) {
+		if c := ta.temporal.At().Compare(tb.temporal.At()); c != 0 {
+			return c
+		}
+	}
+	return strings.Compare(a, b)
+}
+
+// stringKeyTypeRank is the place of the type t in stringKeyTypeOrder, and the
+// place after it for a string with no type.
+func stringKeyTypeRank(t DataType, typed bool) int {
+	if i := slices.Index(stringKeyTypeOrder, t); typed && i >= 0 {
+		return i
+	}
+	return len(stringKeyTypeOrder)
 }
 
 // groupKeyRank is the kind of the group key v, and its value when v is a

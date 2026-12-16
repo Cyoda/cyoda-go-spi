@@ -283,6 +283,9 @@ func TestCanonicalNumberKey(t *testing.T) {
 	}
 }
 
+// textDim is a dimension whose strings are text.
+var textDim = spi.GroupExpr{Kind: spi.GroupExprDataPath, Path: "k", Declared: []spi.DataType{spi.Integer, spi.Boolean, spi.String}}
+
 func TestCompareGroupKeyValue_Order(t *testing.T) {
 	want := []any{
 		nil, false, true,
@@ -292,7 +295,7 @@ func TestCompareGroupKeyValue_Order(t *testing.T) {
 	}
 	for i, a := range want {
 		for j, b := range want {
-			if got, want := spi.CompareGroupKeyValue(a, b), cmp.Compare(i, j); got != want {
+			if got, want := spi.CompareGroupKeyValue(textDim, a, b), cmp.Compare(i, j); got != want {
 				t.Errorf("CompareGroupKeyValue(%#v, %#v) = %d, want %d", a, b, got, want)
 			}
 		}
@@ -301,18 +304,18 @@ func TestCompareGroupKeyValue_Order(t *testing.T) {
 	noKeys := []any{json.Number("x"), 5}
 	for _, a := range noKeys {
 		for _, b := range want {
-			if after, before := spi.CompareGroupKeyValue(a, b), spi.CompareGroupKeyValue(b, a); after != 1 || before != -1 {
+			if after, before := spi.CompareGroupKeyValue(textDim, a, b), spi.CompareGroupKeyValue(textDim, b, a); after != 1 || before != -1 {
 				t.Errorf("CompareGroupKeyValue(%#v, %#v) = %d, reversed %d; want 1 and -1", a, b, after, before)
 			}
 		}
 		for _, b := range noKeys {
-			if got := spi.CompareGroupKeyValue(a, b); got != 0 {
+			if got := spi.CompareGroupKeyValue(textDim, a, b); got != 0 {
 				t.Errorf("CompareGroupKeyValue(%#v, %#v) = %d, want 0", a, b, got)
 			}
 		}
 	}
 	got := []any{"b", json.Number("10"), nil, true, json.Number("9"), false, "a"}
-	slices.SortFunc(got, spi.CompareGroupKeyValue)
+	slices.SortFunc(got, func(a, b any) int { return spi.CompareGroupKeyValue(textDim, a, b) })
 	if want := []any{nil, false, true, json.Number("9"), json.Number("10"), "a", "b"}; !slices.Equal(got, want) {
 		t.Errorf("sorted = %#v, want %#v", got, want)
 	}
@@ -375,5 +378,143 @@ func TestGroupKeyOfJSON(t *testing.T) {
 	got, err := spi.GroupKeyOfJSON(g, []byte(`"2024-01-01"`))
 	if !errors.Is(err, spi.ErrStaleSchema) || got != nil || !strings.Contains(err.Error(), `"due.at"`) {
 		t.Errorf("a date on an INTEGER path = %v, %v; want ErrStaleSchema that names the path", got, err)
+	}
+}
+
+// dim is a data dimension declaring types.
+func dim(types ...spi.DataType) spi.GroupExpr {
+	return spi.GroupExpr{Kind: spi.GroupExprDataPath, Path: "k", Declared: types}
+}
+
+// assertKeyOrder asserts that CompareGroupKeyValue on g orders keys as they
+// are listed, each pair both ways.
+func assertKeyOrder(t *testing.T, g spi.GroupExpr, keys ...any) {
+	t.Helper()
+	for i, a := range keys {
+		for j, b := range keys {
+			if got, want := spi.CompareGroupKeyValue(g, a, b), cmp.Compare(i, j); got != want {
+				t.Errorf("CompareGroupKeyValue(%v, %#v, %#v) = %d, want %d", g.Declared, a, b, got, want)
+			}
+		}
+	}
+}
+
+// TestCompareGroupKeyValue_DatesByMeaning: keys of a date or time type are
+// ordered by value at full precision, so chronologically: a key with a
+// fraction after the whole second before it, and the keys at the year limits,
+// spelled with a fixed offset, before 0000 and after 9999 in UTC.
+func TestCompareGroupKeyValue_DatesByMeaning(t *testing.T) {
+	t.Run("ZONED_DATE_TIME", func(t *testing.T) {
+		assertKeyOrder(t, dim(spi.ZonedDateTime),
+			"0000-01-01T00:00:00+24:60", // -0001-12-30T23:00Z
+			"0000-01-01T00:30:00+01:00", // -0001-12-31T23:30Z
+			"0000-01-01T00:00:00Z",
+			"2024-06-01T08:00:00Z",
+			"2024-06-01T08:00:00.000000001Z",
+			"2024-06-01T08:00:00.5Z",
+			"2024-06-01T08:00:01Z",
+			"9999-12-31T23:59:59Z",
+			"9999-12-31T23:59:59-05:00", // 10000-01-01T04:59:59Z
+		)
+	})
+	t.Run("LOCAL_TIME", func(t *testing.T) {
+		assertKeyOrder(t, dim(spi.LocalTime),
+			"00:00:00", "08:00:00", "08:00:00.000000001", "08:00:00.5", "08:00:01", "23:59:59.999999999")
+	})
+	t.Run("LOCAL_DATE_TIME", func(t *testing.T) {
+		assertKeyOrder(t, dim(spi.LocalDateTime),
+			"2024-06-01T08:00:00", "2024-06-01T08:00:00.5", "2024-06-01T08:00:01")
+	})
+}
+
+// TestCompareGroupKeyValue_StringKindsByType: string-kind keys are ranked by
+// their type under the dimension's declared types first — the date and time
+// types in the order YEAR, YEAR_MONTH, LOCAL_DATE, LOCAL_DATE_TIME,
+// ZONED_DATE_TIME, LOCAL_TIME, then STRING, then UUID, then a string with no
+// type on the dimension — and within a type by meaning.
+func TestCompareGroupKeyValue_StringKindsByType(t *testing.T) {
+	t.Run("ZONED_DATE_TIME and STRING", func(t *testing.T) {
+		assertKeyOrder(t, dim(spi.ZonedDateTime, spi.String),
+			json.Number("5"),
+			"2024-06-01T08:00:00Z", "2024-06-01T08:00:00.5Z", "2024-06-01T09:00:00Z",
+			// "2024" is a YEAR, which the dimension does not declare: text.
+			"", "2024", "2024-06-01T08:00:00.5Z!", "abc")
+	})
+	t.Run("YEAR and LOCAL_DATE", func(t *testing.T) {
+		assertKeyOrder(t, dim(spi.Year, spi.LocalDate),
+			"2023", "2024", "2023-12-31", "2024-01-01")
+	})
+	t.Run("every date and time type, text and UUID", func(t *testing.T) {
+		assertKeyOrder(t, dim(spi.Year, spi.YearMonth, spi.LocalDate, spi.LocalDateTime, spi.ZonedDateTime, spi.LocalTime, spi.String),
+			"2024", "2024-06", "2024-06-01", "2024-06-01T08:00:00", "2024-06-01T08:00:00Z", "08:00:00", "a")
+		assertKeyOrder(t, dim(spi.UUIDType),
+			"0b6b8a1e-6f3c-4c8e-9a51-6d1f0e4b7a21", "f47ac10b-58cc-4372-a567-0e02b2c3d479", "not a uuid")
+	})
+	t.Run("a string with no type on the dimension", func(t *testing.T) {
+		// The dimension declares LOCAL_DATE only: "hello" and a time have no
+		// type on it. They come after every typed key, by their bytes.
+		assertKeyOrder(t, dim(spi.LocalDate),
+			"2023-12-31", "2024-01-01", "08:00:00", "hello", "zz")
+	})
+	t.Run("state", func(t *testing.T) {
+		state := spi.GroupExpr{Kind: spi.GroupExprState}
+		assertKeyOrder(t, state, nil, "2024-06-01T08:00:00.5Z", "2024-06-01T08:00:00Z", "B", "a")
+	})
+}
+
+// TestCompareGroupKeyValue_TotalOrder: on every dimension, over keys of every
+// kind, the order is total: a key equals only itself, reversing a pair
+// reverses its result, and it is transitive.
+func TestCompareGroupKeyValue_TotalOrder(t *testing.T) {
+	stored := []string{
+		`null`, `true`, `false`, `-1`, `0`, `5.0`, `9`, `10`, `1e400`, `"5"`, `""`, `"abc"`, `"zz"`,
+		`"2024"`, `"2023"`, `"2024-06"`, `"2024-06-01"`, `"2023-12-31"`,
+		`"2024-06-01T08:00:00"`, `"2024-06-01T08:00:00.5"`,
+		`"2024-06-01T08:00:00Z"`, `"2024-06-01T10:00:00+02:00"`, `"2024-06-01T08:00:00.5Z"`, `"2024-06-01T07:59:59.9-00:00"`,
+		`"0000-01-01T00:30:00+01:00"`, `"0000-01-01T00:00:00Z"`, `"9999-12-31T23:59:59-05:00"`, `"9999-12-31T23:59:59Z"`,
+		`"08:00:00"`, `"08:00:00.5"`, `"23:59:59.999999999"`,
+		`"f47ac10b-58cc-4372-a567-0e02b2c3d479"`,
+	}
+	all := []spi.DataType{spi.Year, spi.YearMonth, spi.LocalDate, spi.LocalDateTime, spi.ZonedDateTime, spi.LocalTime}
+	dims := []spi.GroupExpr{
+		{Kind: spi.GroupExprState},
+		dim(),
+		dim(spi.String),
+		dim(spi.ZonedDateTime),
+		dim(spi.ZonedDateTime, spi.String),
+		dim(spi.Year, spi.LocalDate),
+		dim(append(slices.Clone(all), spi.String)...),
+		dim(all...),
+		dim(spi.UUIDType, spi.LocalTime),
+	}
+	for _, g := range dims {
+		// The keys of the stored values on g, and the stored strings as
+		// they are, which need not be keys of g.
+		var keys []any
+		for _, raw := range stored {
+			if k, err := spi.GroupKeyOfJSON(dim(append(slices.Clone(all), spi.String, spi.Integer, spi.Boolean)...), []byte(raw)); err == nil {
+				keys = append(keys, k)
+			}
+			var s string
+			if json.Unmarshal([]byte(raw), &s) == nil {
+				keys = append(keys, s)
+			}
+		}
+		for _, a := range keys {
+			for _, b := range keys {
+				ab, ba := spi.CompareGroupKeyValue(g, a, b), spi.CompareGroupKeyValue(g, b, a)
+				if ab != -ba {
+					t.Errorf("%v: (%#v, %#v) = %d, reversed %d", g.Declared, a, b, ab, ba)
+				}
+				if (ab == 0) != (a == b) {
+					t.Errorf("%v: (%#v, %#v) = %d; a key equals only itself", g.Declared, a, b, ab)
+				}
+				for _, c := range keys {
+					if ab <= 0 && spi.CompareGroupKeyValue(g, b, c) <= 0 && spi.CompareGroupKeyValue(g, a, c) > 0 {
+						t.Errorf("%v: %#v <= %#v <= %#v, but %#v > %#v", g.Declared, a, b, c, a, c)
+					}
+				}
+			}
+		}
 	}
 }

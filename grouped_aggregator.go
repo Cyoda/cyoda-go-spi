@@ -19,7 +19,7 @@ import (
 // example when it cannot tell two long numbers apart, or cannot type a stored
 // string as a date. Where GroupKeyValue answers [ErrStaleSchema], it returns
 // that error or declines. The order of the buckets is the caller's, by count
-// and then by [CompareGroupKeyValue].
+// and then by [CompareGroupKeyValue] on each dimension.
 type GroupedAggregator interface {
 	GroupedAggregate(
 		ctx context.Context,

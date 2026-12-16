@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -465,7 +466,15 @@ func TestCompareGroupKeyValue_StringKindsByType(t *testing.T) {
 // TestCompareGroupKeyValue_TotalOrder: on every dimension, over keys of every
 // kind, the order is total: a key equals only itself, reversing a pair
 // reverses its result, and it is transitive.
-func TestCompareGroupKeyValue_TotalOrder(t *testing.T) {
+// orderCase is a dimension and keys to order on it: the keys of stored values,
+// and the stored strings as they are, which need not be keys of the dimension.
+type orderCase struct {
+	g    spi.GroupExpr
+	keys []any
+}
+
+// orderCases are the dimensions and keys the order's property tests run on.
+func orderCases() []orderCase {
 	stored := []string{
 		`null`, `true`, `false`, `-1`, `0`, `5.0`, `9`, `10`, `1e400`, `"5"`, `""`, `"abc"`, `"zz"`,
 		`"2024"`, `"2023"`, `"2024-06"`, `"2024-06-01"`, `"2023-12-31"`,
@@ -487,19 +496,28 @@ func TestCompareGroupKeyValue_TotalOrder(t *testing.T) {
 		dim(all...),
 		dim(spi.UUIDType, spi.LocalTime),
 	}
-	for _, g := range dims {
-		// The keys of the stored values on g, and the stored strings as
-		// they are, which need not be keys of g.
-		var keys []any
-		for _, raw := range stored {
-			if k, err := spi.GroupKeyOfJSON(dim(append(slices.Clone(all), spi.String, spi.Integer, spi.Boolean)...), []byte(raw)); err == nil {
-				keys = append(keys, k)
-			}
-			var s string
-			if json.Unmarshal([]byte(raw), &s) == nil {
-				keys = append(keys, s)
-			}
+	var keys []any
+	for _, raw := range stored {
+		if k, err := spi.GroupKeyOfJSON(dim(append(slices.Clone(all), spi.String, spi.Integer, spi.Boolean)...), []byte(raw)); err == nil {
+			keys = append(keys, k)
 		}
+		var s string
+		if json.Unmarshal([]byte(raw), &s) == nil {
+			keys = append(keys, s)
+		}
+	}
+	out := make([]orderCase, len(dims))
+	for i, g := range dims {
+		out[i] = orderCase{g: g, keys: keys}
+	}
+	return out
+}
+
+// TestCompareGroupKeyValue_TotalOrder: the order is total, and two keys are
+// equal in it only when they are equal.
+func TestCompareGroupKeyValue_TotalOrder(t *testing.T) {
+	for _, oc := range orderCases() {
+		g, keys := oc.g, oc.keys
 		for _, a := range keys {
 			for _, b := range keys {
 				ab, ba := spi.CompareGroupKeyValue(g, a, b), spi.CompareGroupKeyValue(g, b, a)
@@ -517,4 +535,141 @@ func TestCompareGroupKeyValue_TotalOrder(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestGroupKeyOrder_IsCompareGroupKeyValue: keys put in their order once, by
+// NewGroupKeyOrder, compare as CompareGroupKeyValue compares them, and a sort
+// by them gives the sequence a sort by CompareGroupKeyValue gives, from any
+// starting order.
+func TestGroupKeyOrder_IsCompareGroupKeyValue(t *testing.T) {
+	r := rand.New(rand.NewPCG(7, 11))
+	for _, oc := range orderCases() {
+		g := oc.g
+		for _, a := range oc.keys {
+			oa := spi.NewGroupKeyOrder(g, a)
+			for _, b := range oc.keys {
+				if got, want := oa.Compare(spi.NewGroupKeyOrder(g, b)), spi.CompareGroupKeyValue(g, a, b); got != want {
+					t.Errorf("%v: order of (%#v, %#v) = %d, CompareGroupKeyValue = %d", g.Declared, a, b, got, want)
+				}
+			}
+		}
+		for range 20 {
+			keys := slices.Clone(oc.keys)
+			r.Shuffle(len(keys), func(i, j int) { keys[i], keys[j] = keys[j], keys[i] })
+			byValue := slices.Clone(keys)
+			slices.SortFunc(byValue, func(a, b any) int { return spi.CompareGroupKeyValue(g, a, b) })
+			type ordered struct {
+				key   any
+				order spi.GroupKeyOrder
+			}
+			byOrder := make([]ordered, len(keys))
+			for i, k := range keys {
+				byOrder[i] = ordered{k, spi.NewGroupKeyOrder(g, k)}
+			}
+			slices.SortFunc(byOrder, func(a, b ordered) int { return a.order.Compare(b.order) })
+			for i := range keys {
+				if byOrder[i].key != byValue[i] {
+					t.Fatalf("%v: position %d is %#v by GroupKeyOrder, %#v by CompareGroupKeyValue", g.Declared, i, byOrder[i].key, byValue[i])
+				}
+			}
+		}
+	}
+}
+
+// TestCompareGroupKeyValue_NonCanonicalNumber: two spellings of one number
+// are equal in the order; only canonical keys are equal exactly when they
+// are equal.
+func TestCompareGroupKeyValue_NonCanonicalNumber(t *testing.T) {
+	if got := spi.CompareGroupKeyValue(dim(spi.Integer), json.Number("5"), json.Number("5.0")); got != 0 {
+		t.Errorf("CompareGroupKeyValue(5, 5.0) = %d, want 0", got)
+	}
+}
+
+// TestEncodeGroupKey_TellsKeysApart: two keys have one encoding exactly when
+// they are equal value by value, also where their texts read alike or a naive
+// join would run them together.
+func TestEncodeGroupKey_TellsKeysApart(t *testing.T) {
+	keys := [][]any{
+		{}, {nil}, {nil, nil}, {""}, {"", ""}, {"null"}, {true}, {"true"}, {false}, {"false"},
+		{json.Number("5")}, {"5"}, {json.Number("6")}, {json.Number("1e21")}, {"1e21"},
+		{"a|b", "c"}, {"a", "b|c"}, {"ab", ""}, {"", "ab"}, {"a", "b"},
+		{nil, ""}, {"", nil}, {json.Number("5"), "5"}, {"5", json.Number("5")},
+		{"\x00\x00\x00\x00\x00\x00\x00\x01a"}, {"a\x00"},
+		// The encoding of "a" and "b" in one string, were there no lengths.
+		{"as\x00\x00\x00\x00\x00\x00\x00\x00b"},
+	}
+	seen := map[string]int{}
+	for i, k := range keys {
+		enc := spi.EncodeGroupKey(entries(k...))
+		if enc != spi.EncodeGroupKey(entries(slices.Clone(k)...)) {
+			t.Errorf("%#v: two encodings", k)
+		}
+		if j, dup := seen[enc]; dup {
+			t.Errorf("%#v and %#v have one encoding", keys[j], k)
+		}
+		seen[enc] = i
+	}
+}
+
+// TestEncodeGroupKey_CanonicalEqualKeysEncodeEqual: the keys of two stored
+// values with one key, two spellings of a number or two offsets of an
+// instant, have one encoding; the path does not enter it.
+func TestEncodeGroupKey_CanonicalEqualKeysEncodeEqual(t *testing.T) {
+	cases := []struct {
+		g    spi.GroupExpr
+		a, b string
+	}{
+		{dim(spi.Integer), `5`, `5.0`},
+		{dim(spi.Integer), `5`, `5e0`},
+		{dim(spi.Double), `0.10`, `1e-1`},
+		{dim(spi.Integer), `-0`, `0`},
+		{dim(spi.Integer), `1` + thirtyDigits, `1` + thirtyDigits + `.000`},
+		{dim(spi.ZonedDateTime), `"2024-06-01T08:00:00Z"`, `"2024-06-01T10:00:00+02:00"`},
+		{dim(spi.LocalTime), `"08:00"`, `"08:00:00.000"`},
+	}
+	for _, c := range cases {
+		ka, errA := spi.GroupKeyOfJSON(c.g, []byte(c.a))
+		kb, errB := spi.GroupKeyOfJSON(c.g, []byte(c.b))
+		if errA != nil || errB != nil {
+			t.Fatalf("%s, %s: %v, %v", c.a, c.b, errA, errB)
+		}
+		ea := spi.EncodeGroupKey([]spi.GroupKeyEntry{{Path: "a", Value: ka}})
+		eb := spi.EncodeGroupKey([]spi.GroupKeyEntry{{Path: "b", Value: kb}})
+		if ea != eb {
+			t.Errorf("%s (%#v) and %s (%#v) encode apart", c.a, ka, c.b, kb)
+		}
+	}
+}
+
+// FuzzEncodeGroupKey: two keys of two values, each a string or nil, have one
+// encoding exactly when they are equal.
+func FuzzEncodeGroupKey(f *testing.F) {
+	f.Add([]byte("a|b"), []byte("c"), []byte("a"), []byte("b|c"), false, false)
+	f.Add([]byte(""), []byte(""), []byte(""), []byte(""), true, false)
+	f.Add([]byte{0x00}, []byte{0x01}, []byte{0x01}, []byte{0x00}, false, true)
+	f.Add([]byte{0x00, 0x00, 0x00, 0x08, 'a'}, []byte(""), []byte("a"), []byte(""), false, false)
+	f.Add([]byte("as\x00\x00\x00\x00\x00\x00\x00\x00b"), []byte("c"), []byte("a"), []byte("bs\x00\x00\x00\x00\x00\x00\x00\x00c"), false, false)
+	f.Fuzz(func(t *testing.T, a1, a2, b1, b2 []byte, nilA, nilB bool) {
+		value := func(b []byte, isNil bool) any {
+			if isNil {
+				return nil
+			}
+			return string(b)
+		}
+		ka := []any{value(a1, nilA), string(a2)}
+		kb := []any{value(b1, nilB), string(b2)}
+		equal := ka[0] == kb[0] && ka[1] == kb[1]
+		if same := spi.EncodeGroupKey(entries(ka...)) == spi.EncodeGroupKey(entries(kb...)); same != equal {
+			t.Fatalf("%#v and %#v: one encoding %v, equal %v", ka, kb, same, equal)
+		}
+	})
+}
+
+// entries is a group key of values.
+func entries(values ...any) []spi.GroupKeyEntry {
+	out := make([]spi.GroupKeyEntry, len(values))
+	for i, v := range values {
+		out[i] = spi.GroupKeyEntry{Path: "k", Value: v}
+	}
+	return out
 }

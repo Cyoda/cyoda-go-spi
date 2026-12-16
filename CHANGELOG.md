@@ -221,6 +221,13 @@ MAINTAINING.md.
   chronologically at full precision, any other string by bytes. A
   number is written without an exponent unless that takes more than 20 zeros
   beyond its significant digits.
+- **`GroupKeyOrder`, `NewGroupKeyOrder`**: a group key with its place in the
+  order of `CompareGroupKeyValue` worked out once, for sorting many keys
+  without reading each key under the dimension's types at every comparison.
+- **`EncodeGroupKey`**: a group key as one string, for a map of buckets: two
+  keys have one encoding exactly when their values are equal, value by value,
+  so the number 5 and the string "5" are two buckets. The engine's tally and
+  a plugin that groups in process key their bucket maps with it.
 - **`AggregateSample`**: the sample rule for a grouped request, the JSON
   number at a data path read with `JSONNumberFloat64`, and no sample for any
   other value or a number beyond float64. The engine's tally and a plugin

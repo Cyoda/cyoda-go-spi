@@ -103,6 +103,10 @@ type SelfExecutingHarness struct {
 //   - the reason of a job with several failed shards is the one returned for
 //     the shard with the lowest id, whichever shard fails first;
 //   - with no runner, CreateJob refuses and persists nothing.
+//
+// It does not check that a store takes no job before the factory's Start:
+// that needs a job the store did not create through this factory, such as
+// one another node created, and the harness opens one factory at a time.
 func SelfExecutingSearchConformance(t *testing.T, h SelfExecutingHarness) {
 	t.Helper()
 	mustBeSet(t, h.Open != nil, "SelfExecutingHarness.Open must be set")

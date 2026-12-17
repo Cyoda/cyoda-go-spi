@@ -121,7 +121,8 @@ type SearchJob struct {
 // read of the model.
 //
 // The conformance suite spitest.SelfExecutingSearchConformance checks these
-// rules with a stub runner.
+// rules with a stub runner, except the rule on Start, which it does not
+// check.
 type SelfExecutingSearchStore interface {
 	AsyncSearchStore
 

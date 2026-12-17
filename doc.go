@@ -117,8 +117,19 @@
 // fields map is not a safe degraded mode, and ConditionToFilter documents
 // why.
 //
-// Deciding which parts of a Filter to narrow on in the plugin's own query
-// dialect (SQL, CQL) is the separate and expected step: a planner may
-// push down what it can and leave the rest residual, because the kernel
-// re-checks every candidate.
+// Narrowing on parts of a Filter in the plugin's own query dialect (SQL,
+// CQL) is the separate and expected step, and [PlanPushdown] defines the
+// split. The contract of a pushed leaf:
+//
+//   - It is exact ([LeafExact]), selecting a row if and only if the kernel
+//     matches it, or a superset ([LeafSuperset]), selecting every row the
+//     kernel matches and maybe more. A pushed predicate never under-selects:
+//     a row it leaves out is never re-checked, so the result is silently
+//     short.
+//   - It is rendered from the [LeafView] the plan carries, not from the
+//     Filter's raw operand.
+//   - The kernel re-checks every candidate against the whole filter unless
+//     the plan is exact: everything was pushed and every pushed leaf is
+//     exact ([Pushdown].Residual is nil). Only then may a plugin skip the
+//     re-check, push a row limit or aggregate in its own dialect.
 package spi

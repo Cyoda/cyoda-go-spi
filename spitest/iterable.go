@@ -24,6 +24,8 @@ func runIterableSuite(t *testing.T, h Harness, tracker *skipTracker) {
 	runSubtest(t, h, tracker, "Ordered/EntityID", testIterableOrderedEntityID)
 	runSubtest(t, h, tracker, "Ordered/UserFieldWithTieBreak", testIterableOrderedUserFieldWithTieBreak)
 	runSubtest(t, h, tracker, "Ordered/InTxErrors", testIterableOrderedInTxErrors)
+	runSubtest(t, h, tracker, "Ordered/DataDates", testOrderedDataDates(iterateOrdered))
+	runSubtest(t, h, tracker, "Ordered/Metadata", testOrderedMetadata(iterateOrdered))
 	runSubtest(t, h, tracker, "Residual/AppliedInNext", testIterableResidualAppliedInNext)
 	runSubtest(t, h, tracker, "Ctx/CancelObserved", testIterableCtxCancelObserved)
 	runSubtest(t, h, tracker, "Err/Sticky", testIterableErrSticky)

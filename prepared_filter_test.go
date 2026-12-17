@@ -1,9 +1,12 @@
 package spi_test
 
 import (
+	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -191,7 +194,7 @@ func TestPreparedFilter_ConcurrentMatch(t *testing.T) {
 			{Op: spi.FilterMatchesRegex, Source: spi.SourceData, Path: "name",
 				Value: "A.*", Declared: []spi.DataType{spi.String}},
 			{Op: spi.FilterGt, Source: spi.SourceData, Path: "qty",
-				Value: "10", Declared: []spi.DataType{spi.Integer}},
+				Value: json.Number("10"), Declared: []spi.DataType{spi.Integer}},
 			{Op: spi.FilterEq, Source: spi.SourceMeta, Path: "state",
 				Value: "active", Declared: []spi.DataType{spi.String}},
 		},
@@ -263,7 +266,7 @@ func TestPreparedFilter_ResolvesByPathSyntax(t *testing.T) {
 
 		// A trailing wildcard is not the array's length.
 		{"wildcard is not length", `{"tags":["red","blue"]}`,
-			spi.Filter{Op: spi.FilterEq, Path: "tags[*]", Source: spi.SourceData, Value: "2", Declared: []spi.DataType{spi.Integer}}, false},
+			spi.Filter{Op: spi.FilterEq, Path: "tags[*]", Source: spi.SourceData, Value: json.Number("2"), Declared: []spi.DataType{spi.Integer}}, false},
 
 		// Vacuity, per path-grammar.md section 5.
 		{"bare NOT_NULL over empty array", `{"a":[]}`,
@@ -354,7 +357,7 @@ func TestPreparedFilter_EmptyLeafPathNeverResolves(t *testing.T) {
 // same ruling as the SourceData case.
 //
 // So both an empty Path and a Path outside the closed meta vocabulary
-// (isRecognizedMetaPath / extractFilterMetaValue's keyset) reject with
+// ([spi.ResolveMetaField]'s vocabulary) reject with
 // ErrUnevaluableLeaf, exactly like the SourceData causes.
 func TestPreparedFilter_MetaLeafPathMustBeInVocabulary(t *testing.T) {
 	cases := []struct {
@@ -440,4 +443,38 @@ func TestPreparedFilter_MalformedPathNeverResolves(t *testing.T) {
 			require.ErrorIs(t, err, spi.ErrUnevaluableLeaf)
 		})
 	}
+}
+
+// A built-in field has the one type its MetaField states, whatever a filter
+// says. Prepare takes the type from the vocabulary: a leaf that leaves Declared
+// empty gets it, and a leaf that declares another type is refused, so no
+// backend is handed a built-in field typed as something its store does not
+// hold (creationDate as STRING, which a text operator would accept).
+func TestPrepare_MetaLeafTypeIsTheVocabularys(t *testing.T) {
+	t.Run("another declared type is refused", func(t *testing.T) {
+		for _, f := range []spi.Filter{
+			{Op: spi.FilterContains, Source: spi.SourceMeta, Path: "creationDate", Value: "2024", Declared: []spi.DataType{spi.String}},
+			{Op: spi.FilterEq, Source: spi.SourceMeta, Path: "id", Value: "x", Declared: []spi.DataType{spi.String}},
+			{Op: spi.FilterEq, Source: spi.SourceMeta, Path: "state", Value: "x", Declared: []spi.DataType{spi.String, spi.Integer}},
+			{Op: spi.FilterIsNull, Source: spi.SourceMeta, Path: "state", Declared: []spi.DataType{spi.Integer}},
+		} {
+			_, err := spi.Prepare(f)
+			if !errors.Is(err, spi.ErrUnevaluableLeaf) {
+				t.Errorf("Prepare(%s %v %s) = %v, want ErrUnevaluableLeaf", f.Path, f.Declared, f.Op, err)
+			}
+			if errors.Is(err, spi.ErrOperandTypeMismatch) {
+				t.Errorf("Prepare(%s %v %s) = %v: a wrong declared type is the filter's fault, not the operand's", f.Path, f.Declared, f.Op, err)
+			}
+		}
+	})
+	t.Run("an empty Declared is the vocabulary's type", func(t *testing.T) {
+		eq := mustPrepare(t, spi.Filter{Op: spi.FilterEq, Source: spi.SourceMeta, Path: "state", Value: "ACTIVE"})
+		if !eq.Match(nil, spi.EntityMeta{State: "ACTIVE"}) || eq.Match(nil, spi.EntityMeta{State: "OTHER"}) {
+			t.Error("state EQUALS ACTIVE with no Declared does not match as a STRING")
+		}
+		gt := mustPrepare(t, spi.Filter{Op: spi.FilterGt, Source: spi.SourceMeta, Path: "creationDate", Value: "2024-01-01T00:00:00Z"})
+		if !gt.Match(nil, spi.EntityMeta{CreationDate: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}) {
+			t.Error("creationDate GREATER_THAN with no Declared does not compare as a ZONED_DATE_TIME")
+		}
+	})
 }

@@ -1,6 +1,7 @@
 package spi
 
 import (
+	"encoding/json"
 	"math"
 	"math/big"
 	"math/rand"
@@ -251,7 +252,7 @@ func TestExpandLeaf_ExtremeNegativeExponentIsBounded(t *testing.T) {
 			}
 			done := make(chan result, 1)
 			go func() {
-				e, err := ExpandLeaf(tc.op, tc.operand, nil, tc.declared)
+				e, err := ExpandLeaf(tc.op, json.Number(tc.operand), nil, tc.declared)
 				done <- result{e, err}
 			}()
 			select {
@@ -288,7 +289,7 @@ func TestExpandLeaf_ExtremeNegativeExponentDoubleBucketIsBounded(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		e, err := ExpandLeaf(FilterGt, "-1e-2000000000", nil, []DataType{Double})
+		e, err := ExpandLeaf(FilterGt, json.Number("-1e-2000000000"), nil, []DataType{Double})
 		done <- result{e, err}
 	}()
 	select {
@@ -338,7 +339,7 @@ func TestEvalLeaf_ExtremeNegativeExponentPolarity(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			e, err := ExpandLeaf(tc.op, tc.operand, nil, []DataType{UnboundInteger})
+			e, err := ExpandLeaf(tc.op, json.Number(tc.operand), nil, []DataType{UnboundInteger})
 			if err != nil {
 				t.Fatalf("ExpandLeaf: %v", err)
 			}

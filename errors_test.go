@@ -213,3 +213,20 @@ func TestErrTxAborted_IsAConflict(t *testing.T) {
 		t.Error("an aborted transaction has not ended; ErrTxAborted must not match ErrTxTerminated")
 	}
 }
+
+// TestAsyncJobSentinels_Distinct: a self-executing store's limits, its
+// recovered panic and a storage outage are told apart by the engine with
+// errors.Is, each to its own reason, so none may match another.
+func TestAsyncJobSentinels_Distinct(t *testing.T) {
+	sentinels := []error{ErrSearchCeilingExceeded, ErrSearchResultLimitExceeded, ErrRecoveredPanic, ErrStorageUnavailable}
+	for i, a := range sentinels {
+		if a.Error() == "" {
+			t.Errorf("sentinel %d has no message", i)
+		}
+		for j, b := range sentinels {
+			if i != j && errors.Is(fmt.Errorf("shard 3: %w", a), b) {
+				t.Errorf("sentinel %d (%v) must not match %d (%v)", i, a, j, b)
+			}
+		}
+	}
+}

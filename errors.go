@@ -3,6 +3,9 @@ package spi
 import (
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
+	"unicode/utf8"
 )
 
 // ErrNotFound indicates the requested resource does not exist.
@@ -160,14 +163,50 @@ var ErrGroupCardinalityExceeded = errors.New("group cardinality exceeded ceiling
 // ErrSearchResultLimitExceeded is returned by an EntityStore whose direct
 // search (EntityStore.Search) matched more entities than the configured
 // result-limit cap (bounded-or-fail contract). The engine maps it to a
-// client-facing 400.
+// client-facing 400. A [SelfExecutingSearchStore] wraps it for an async job
+// whose matches exceed a result-count limit of its own, and gives that error
+// to [AsyncSearchRunner.FailureReason], which records SEARCH_RESULT_LIMIT.
 var ErrSearchResultLimitExceeded = errors.New("search result limit exceeded")
+
+// ErrSearchCeilingExceeded is wrapped by a store's error for an async search
+// whose scan ran past the time limit the store bounds async search with. The
+// engine records a fixed reason for it, which names no backend's setting: the
+// caller narrows the query, or the operator raises or disables the limit. A
+// [SelfExecutingSearchStore] wraps it for its own time limit and gives the
+// error to [AsyncSearchRunner.FailureReason].
+var ErrSearchCeilingExceeded = errors.New("async search ceiling exceeded")
+
+// ErrRecoveredPanic is wrapped by a [SelfExecutingSearchStore]'s error for a
+// shard whose panic it recovered. Given to [AsyncSearchRunner.FailureReason],
+// it marks the node's state as unverified, as a panic the engine recovers
+// does, and the job's reason is a server error with a ticket. The store logs
+// the panic's value and stack itself.
+var ErrRecoveredPanic = errors.New("recovered panic")
+
+// ErrStorageUnavailable is wrapped by a store's error for an operation that
+// failed because its storage was transiently unavailable (a connection it
+// could not get in time, a transaction the database reclaimed, a lock it
+// could not take in time), so the same request may succeed when tried again.
+// The engine answers it with a retryable 503 STORAGE_UNAVAILABLE, and an
+// async job's reason is that code; the error's own text reaches the log only.
+// An error matches it through errors.Is: wrap it, or give the store's error
+// type an Is method that reports it.
+var ErrStorageUnavailable = errors.New("storage unavailable")
 
 // ErrAggregationNotPushdownable signals that a GroupedAggregator
 // implementation cannot safely push down a specific request shape; the
 // caller (typically the service layer) should fall through to the
 // streaming-tally path via EntityStore.Iterate.
 var ErrAggregationNotPushdownable = errors.New("aggregation request shape not pushdownable")
+
+// ErrStaleSchema is returned for a stored value whose key depends on a type the
+// caller's declared types do not hold. A locked schema only widens, and a
+// stored value always fits the newest one, so the caller's schema is older
+// than the value. The caller reads the schema again and repeats the request,
+// and fails it if the value still has no type; it never answers as if the
+// value were null. [GroupKeyValue] returns it, and a [GroupedAggregator]
+// returns it or declines.
+var ErrStaleSchema = errors.New("stored value outside the declared schema")
 
 // ErrUniqueViolation: a write would duplicate a declared composite unique key.
 // Deterministic, NON-retryable (distinct from ErrConflict).
@@ -288,8 +327,11 @@ var ErrInvalidFilterPath = errors.New("invalid filter path")
 // ErrUnevaluableLeaf is returned by [Prepare] for a Filter leaf it cannot
 // evaluate: an operand [ValidateOperand] refuses (the error wraps that
 // refusal too, so it also matches [ErrInvalidOperand] and the specific
-// sentinel), an operand that parses into none of the leaf's declared types
-// (including an empty/nil declared set), a SourceData leaf whose Path is
+// sentinel), an operand that has no type on the field or whose operator
+// applies to none of its types (the error wraps an
+// *[OperandTypeMismatchError] too, so it also matches
+// [ErrOperandTypeMismatch]; an empty or NULL-only declared set admits no
+// operand), a SourceData leaf whose Path is
 // empty or falls outside the documented path grammar, a SourceMeta leaf
 // whose Path is empty or is not one of the [MetaFieldNames] (a storage
 // column name such as "entity_id" or "created_at" is not), a pattern operand (LIKE / MATCHES_PATTERN)
@@ -309,13 +351,97 @@ var ErrInvalidFilterPath = errors.New("invalid filter path")
 // safe only in the absence of negation, because a NOT would invert it into
 // matches-everything.
 //
-// The "no declared type" wrapped message names the operand but caps it at
-// [maxEchoedOperandBytes] (see truncateOperand): this is the ONLY
-// documented-normal case here — a field with no declared type on a search
-// request — so it is also the only one reachable with a caller-sized
-// (megabyte-scale) operand; echoing it verbatim would let an ordinary 400
-// blow up to request size, and it is logged again as "cause" by callers.
+// The type-mismatch message names the operand but caps it at
+// [maxEchoedOperandBytes] (see truncateOperand): this is the documented-normal
+// case here — an operand of the wrong type on a search request — so it is
+// reachable with a caller-sized (megabyte-scale) operand; echoing it verbatim
+// would let an ordinary 400 blow up to request size, and it is logged again
+// as "cause" by callers.
 var ErrUnevaluableLeaf = errors.New("unevaluable leaf")
+
+// ErrOperandTypeMismatch is matched by every *[OperandTypeMismatchError]: a
+// leaf operand that has no type on the field, or whose operator applies to
+// none of the types it has there. It is a client error. [ExpandLeaf] returns
+// it, and [Prepare] wraps it in [ErrUnevaluableLeaf].
+var ErrOperandTypeMismatch = errors.New("operand type mismatch")
+
+// OperandTypeMismatchError is the detail of an [ErrOperandTypeMismatch]: the
+// leaf's path, operator, the operand's JSON kind ("number", "string",
+// "boolean"; for a range, the kind of each bound when they differ) and the
+// field's declared types. Operand is the operand as written, for the message,
+// already cut and quoted by the builder. Error does not rely on that: it
+// renders Path, Operand and OperandKind bounded and escaped whoever built the
+// value, so it never echoes more than a bounded part of a caller-sized path or
+// operand, nor a raw control character.
+//
+// [ExpandLeaf] leaves Path empty, since it does not know the path; [Prepare]
+// fills it in.
+type OperandTypeMismatchError struct {
+	Path        string
+	Op          FilterOp
+	OperandKind string
+	Operand     string
+	Declared    []DataType
+}
+
+// maxRenderedOperandBytes bounds the path, the operand and its kind as Error
+// renders them. It is above the longest operand text the builder produces (a
+// range of two cut strings, every byte escaped), so the builder's text is
+// never cut again, and a path up to it renders as it always did.
+const maxRenderedOperandBytes = 2048
+
+func (e *OperandTypeMismatchError) Error() string {
+	var b strings.Builder
+	b.WriteString(ErrOperandTypeMismatch.Error())
+	if e.Path != "" {
+		fmt.Fprintf(&b, ": path %s", renderedPath(e.Path))
+	}
+	fmt.Fprintf(&b, ": op %q: the %s operand %s has no type among the declared types %v that the operator applies to",
+		e.Op, renderedOperand(e.OperandKind), renderedOperand(e.Operand), e.Declared)
+	return b.String()
+}
+
+// renderedOperand is s as Error renders it. Text the builder produced is
+// rendered as it is: it fits maxRenderedOperandBytes, and every rune of it is
+// printable, since it quotes a string operand. Any other text, from a struct
+// built by hand, is cut to maxEchoedOperandBytes and quoted, so the message
+// stays bounded and carries no raw control character.
+func renderedOperand(s string) string {
+	if len(s) <= maxRenderedOperandBytes && isPrintableText(s) {
+		return s
+	}
+	if len(s) > maxEchoedOperandBytes {
+		return strconv.Quote(s[:maxEchoedOperandBytes]) + "...(truncated)"
+	}
+	return strconv.Quote(s)
+}
+
+// renderedPath is path as Error renders it: quoted, as %q quotes it, and
+// cut to maxEchoedOperandBytes when it is longer than maxRenderedOperandBytes.
+// A path Prepare filled in is a model field's path and renders as it always
+// did; a caller-sized one on a struct built by hand stays bounded.
+func renderedPath(path string) string {
+	if len(path) > maxRenderedOperandBytes {
+		return strconv.Quote(path[:maxEchoedOperandBytes]) + "...(truncated)"
+	}
+	return strconv.Quote(path)
+}
+
+// isPrintableText reports whether s is valid UTF-8 of printable runes only
+// (strconv.IsPrint), the runes strconv.Quote leaves unescaped.
+func isPrintableText(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if !strconv.IsPrint(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *OperandTypeMismatchError) Unwrap() error { return ErrOperandTypeMismatch }
 
 // ErrArrayClauseTestsNothing is returned for an array clause whose Values
 // holds no non-nil entry. Such a clause would read as an empty AND and match

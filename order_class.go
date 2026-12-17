@@ -6,28 +6,28 @@ import (
 )
 
 // ClassifyType returns the single canonical ordering class for a leaf's
-// declared types, used by the FILTER path ([ConditionToFilter]) to route
-// coercion.
+// declared types.
 //
 // Null members are ignored — a nullable field is still orderable. The
 // remaining members must all map to the same class, otherwise there is no
 // deterministic order and the field is unsortable, which is an error rather
 // than an arbitrary choice.
 //
-// Temporal data subtypes classify as [OrderTemporal] here so data-temporal
-// comparisons route to the temporal-aware pushdown. A SORT path may want the
-// opposite (ISO-8601 lexical order is already chronological and is
-// byte-identical across backends); such callers use [ClassifyTypesFold] with a
-// fold that maps OrderTemporal onto OrderText rather than changing this
-// function.
+// Temporal data subtypes classify as [OrderTemporal]. A sort on a field of one
+// date or time type uses that class, with the type in [OrderSpec].Type:
+// the order of the stored text is not chronological ("...00.5Z" sorts before
+// "...00Z", and offsets misorder). A field that declares several string-kind
+// types (two date types, or a date and STRING) has no single chronological
+// order and sorts by its stored text; for such a field a sort path calls
+// [ClassifyTypesFold] with a fold that maps OrderTemporal onto OrderText.
 func ClassifyType(types []DataType) (OrderKind, error) {
 	return ClassifyTypesFold(types, nil)
 }
 
 // ClassifyTypesFold is the shared unification core behind [ClassifyType] and
-// any caller needing a different per-class fold (notably the engine's ORDER BY
-// classification, which folds temporal onto text). Each non-null member is
-// classified, then optionally folded; all folded classes must agree.
+// any caller needing a different per-class fold (notably a sort on a field of
+// several string-kind types, which folds temporal onto text). Each non-null
+// member is classified, then optionally folded; all folded classes must agree.
 //
 // A nil fold classifies without folding, making ClassifyTypesFold(t, nil)
 // identical to ClassifyType(t).
@@ -73,11 +73,8 @@ func scalarClass(t DataType) (OrderKind, error) {
 		return OrderText, nil
 	case t == LocalDate, t == LocalDateTime, t == LocalTime,
 		t == ZonedDateTime, t == Year, t == YearMonth:
-		// Temporal subtypes compare chronologically (with cross-subtype
-		// resolution), not lexically. Routing them to OrderTemporal makes the
-		// filter path stamp CoerceTemporal for a temporal data field, lighting
-		// up the temporal-aware pushdown, and matches how temporal meta fields
-		// (creationDate/lastUpdateTime) are ordered.
+		// Temporal subtypes compare chronologically, not lexically, as the
+		// temporal meta fields (creationDate/lastUpdateTime) are ordered.
 		return OrderTemporal, nil
 	default: // ByteArray and anything non-scalar
 		return 0, fmt.Errorf("type %s is not sortable", t)
@@ -91,20 +88,23 @@ type MetaField struct {
 	Source FieldSource
 	Path   string
 	Kind   OrderKind
+	// Type is the field's one declared type, which a condition on it is
+	// admitted and matched by.
+	Type DataType
 }
 
 // sortableMetaFields is the closed set of meta sort/filter keys (canonical
 // client names from the result envelope). Storage plugins map these to their
 // own physical columns. It is the single source of truth for the meta
-// vocabulary — callers derive temporal routing and field validity from it
-// rather than maintaining separate hardcoded sets.
+// vocabulary — callers derive ordering, declared types and field validity from
+// it rather than maintaining separate hardcoded sets.
 var sortableMetaFields = map[string]MetaField{
-	"state":                   {Source: SourceMeta, Path: "state", Kind: OrderText},
-	"creationDate":            {Source: SourceMeta, Path: "creationDate", Kind: OrderTemporal},
-	"lastUpdateTime":          {Source: SourceMeta, Path: "lastUpdateTime", Kind: OrderTemporal},
-	"transitionForLatestSave": {Source: SourceMeta, Path: "transitionForLatestSave", Kind: OrderText},
-	"transactionId":           {Source: SourceMeta, Path: "transactionId", Kind: OrderText},
-	"id":                      {Source: SourceMeta, Path: "id", Kind: OrderText},
+	"state":                   {Source: SourceMeta, Path: "state", Kind: OrderText, Type: String},
+	"creationDate":            {Source: SourceMeta, Path: "creationDate", Kind: OrderTemporal, Type: ZonedDateTime},
+	"lastUpdateTime":          {Source: SourceMeta, Path: "lastUpdateTime", Kind: OrderTemporal, Type: ZonedDateTime},
+	"transitionForLatestSave": {Source: SourceMeta, Path: "transitionForLatestSave", Kind: OrderText, Type: String},
+	"transactionId":           {Source: SourceMeta, Path: "transactionId", Kind: OrderText, Type: UUIDType},
+	"id":                      {Source: SourceMeta, Path: "id", Kind: OrderText, Type: UUIDType},
 }
 
 // ResolveMetaField looks up name in the meta vocabulary. The map-key lookup is
@@ -136,13 +136,4 @@ func MetaFieldNames() []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// IsTemporalMetaField reports whether the given already-canonicalized meta
-// field name is classified as temporal. Note "already-canonicalized": the
-// "previousTransition" alias must be resolved to "transitionForLatestSave"
-// before calling — [ConditionToFilter] does that for lifecycle conditions.
-func IsTemporalMetaField(field string) bool {
-	mf, ok := ResolveMetaField(field)
-	return ok && mf.Kind == OrderTemporal
 }

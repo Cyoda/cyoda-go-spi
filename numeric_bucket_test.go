@@ -1,6 +1,7 @@
 package spi
 
 import (
+	"encoding/json"
 	"sort"
 	"testing"
 	"time"
@@ -381,7 +382,7 @@ func TestExpandLeaf_HugeNegativeScaleOperandExpandsCorrectly(t *testing.T) {
 			}
 			done := make(chan result, 1)
 			go func() {
-				exp, err := ExpandLeaf(c.op, operand, nil, c.declared)
+				exp, err := ExpandLeaf(c.op, json.Number(operand), nil, c.declared)
 				done <- result{exp, err}
 			}()
 			select {

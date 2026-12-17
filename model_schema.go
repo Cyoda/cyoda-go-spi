@@ -12,9 +12,9 @@ import (
 // FieldDescriptor "fields map" that [ConditionToFilter] needs in order to
 // stamp [Filter.Declared].
 //
-// It lives in the SPI so a storage plugin that self-executes a search can go
-// from the bytes it already holds ([ModelDescriptor.Schema]) to a fields map
-// without importing the engine. The mutation/discovery half of the model
+// It lives in the SPI so that a storage plugin can go from the bytes it
+// already holds ([ModelDescriptor.Schema]) to a fields map without importing
+// the engine. The mutation/discovery half of the model
 // package — inference from sample documents, diff, merge, extend, validation,
 // unique-key derivation — deliberately stays in the engine: only the engine
 // may decide what a model's schema becomes, while every executor must agree
@@ -532,9 +532,9 @@ func MarshalModelNode(n *ModelNode) ([]byte, error) {
 // with no schema bound has no types to declare, and the engine's own
 // schema-loading path makes the same distinction, so a plugin that reported an
 // error here would reject searches the engine accepts. Callers must handle the
-// nil map — with no fields map there is no declared type set, and validation
-// or coercion that depends on one must degrade in whatever direction the
-// caller has decided is safe, not silently treat "unknown" as "no match".
+// nil map — with no fields map there is no declared type set, so a data leaf
+// with an operand has no type for it, and [Prepare] refuses the leaf with
+// [ErrOperandTypeMismatch] (see [ConditionToFilter]).
 //
 // Non-empty but unparseable bytes are a wrapped error. Those bytes were
 // written by the engine, so failing to read them means this executor disagrees

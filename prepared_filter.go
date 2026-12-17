@@ -1,7 +1,9 @@
 package spi
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/tidwall/gjson"
 )
@@ -57,7 +59,8 @@ type preparedNode struct {
 // leaf whose operand [ValidateOperand] refuses (checked on Values for a range
 // leaf, on Value for every other leaf), whose operand cannot be expanded,
 // whose SourceData Path is empty or outside the documented path grammar,
-// whose SourceMeta Path is empty or outside the closed meta vocabulary, or
+// whose SourceMeta Path is empty or outside the closed meta vocabulary, whose
+// SourceMeta Declared is neither empty nor the field's one [MetaField].Type, or
 // whose pattern operand will not compile, makes the whole filter unevaluable
 // — and so does a FilterNot node whose Children is not exactly one
 // well-formed filter. That is decided once, from the
@@ -154,26 +157,34 @@ func prepareNode(f Filter) (preparedNode, error) {
 		}
 		n.hops = hops
 	}
-	if f.Source == SourceMeta && !isRecognizedMetaPath(f.Path) {
+	declared := f.Declared
+	if f.Source == SourceMeta {
 		// A SourceMeta leaf's Path is not a data path at all — it names a
-		// member of the closed meta vocabulary directly (extractFilterMetaValue's
-		// switch), and that switch has no "" case and rejects everything else
-		// by falling to its default arm. Before this check, an empty or
-		// unrecognized meta path built a preparedNode that resolved to
-		// not-found on every row (metaGjsonResult's found=false path) — the
-		// exact same "silently never matches" hazard as the SourceData causes
-		// above, and one lifecycleToFilter can reach directly: it passes a
+		// member of the closed meta vocabulary directly. An empty or
+		// unrecognized meta path would resolve to not-found on every row — the
+		// same "silently never matches" hazard as the SourceData causes above,
+		// and one lifecycleToFilter can reach directly: it passes a
 		// LifecycleCondition's Field through into Path unvalidated. This is a
 		// PATH rule only: a recognized path whose VALUE happens to be absent
 		// (an unset zero time.Time, an empty string) still resolves normally
 		// and is a legitimate non-match — see
 		// TestPreparedFilter_ValidMetaPathAbsentValueStillNonMatches.
-		return preparedNode{}, fmt.Errorf("%w: meta path %q is not in the canonical meta vocabulary", ErrUnevaluableLeaf, f.Path)
+		mf, ok := ResolveMetaField(f.Path)
+		if !ok {
+			return preparedNode{}, fmt.Errorf("%w: meta path %q is not in the canonical meta vocabulary", ErrUnevaluableLeaf, f.Path)
+		}
+		// The field's type is the vocabulary's, which is the type its store
+		// holds. A filter that states another one is built wrong; taking it
+		// would hand a backend a type its column cannot answer.
+		declared = []DataType{mf.Type}
+		if len(f.Declared) > 0 && !slices.Equal(f.Declared, declared) {
+			return preparedNode{}, fmt.Errorf("%w: meta field %q has type %s, not %v", ErrUnevaluableLeaf, f.Path, mf.Type, f.Declared)
+		}
 	}
-	// The operand is checked before it is stringified: OperandString maps a
-	// nil operand to "" and an object to its printed form, both of which
-	// ExpandLeaf would accept as a real operand. A range leaf is checked on
-	// Values, the field ExpandLeaf reads for it; every other leaf on Value.
+	// The operand's shape is checked here, before ExpandLeaf judges its type,
+	// so a range leaf whose pair was put in Value rather than Values gets the
+	// hint below. A range leaf is checked on Values, the field ExpandLeaf
+	// reads for it; every other leaf on Value.
 	isRange := f.Op == FilterBetween || f.Op == FilterBetweenInclusive
 	operand := f.Value
 	if isRange {
@@ -185,13 +196,16 @@ func prepareNode(f Filter) (preparedNode, error) {
 		}
 		return preparedNode{}, fmt.Errorf("%w: path %q: op %q: %w", ErrUnevaluableLeaf, f.Path, f.Op, err)
 	}
-	operandStr := OperandString(f.Value)
-	exp, err := ExpandLeaf(f.Op, operandStr, valuesToStrings(f.Values), f.Declared)
+	exp, err := ExpandLeaf(f.Op, f.Value, f.Values, declared)
 	if err != nil {
-		// truncateOperand caps the echo — see its doc comment — so a large
-		// operand on the ordinary "no declared type" rejection cannot inflate
-		// this 400 (and the WARN log built from it) to request size.
-		return preparedNode{}, fmt.Errorf("%w: operand %s for op %q: %v", ErrUnevaluableLeaf, truncateOperand(operandStr), f.Op, err)
+		var mismatch *OperandTypeMismatchError
+		if errors.As(err, &mismatch) {
+			// ExpandLeaf does not know the path; the error is its own, fresh
+			// for this call, so naming the path here changes no one else's.
+			mismatch.Path = f.Path
+			return preparedNode{}, fmt.Errorf("%w: %w", ErrUnevaluableLeaf, mismatch)
+		}
+		return preparedNode{}, fmt.Errorf("%w: path %q: op %q: %w", ErrUnevaluableLeaf, f.Path, f.Op, err)
 	}
 	// The pattern-compile failure ExpandLeaf swallows (compileLeafPattern's
 	// error is deliberately discarded there, leaving strMatch nil, for
@@ -291,18 +305,9 @@ func (n *preparedNode) match(data []byte, meta EntityMeta) bool {
 // its single bridged result through metaGjsonResult, same contract as the
 // pre-split filterStoredResult.
 //
-// KNOWN DIVERGENCE, deliberately not resolved here. A temporal meta field
-// (creationDate / lastUpdateTime) bridges to an RFC3339 string, and this
-// evaluator applies a text or pattern operator to it lexically — where the
-// predicate-tree evaluator in the consuming service guards the same case to a
-// non-match on field identity. The same request therefore answers differently
-// depending on whether the query pushes down.
-//
-// Do NOT resolve this by aligning either evaluator. A text or pattern operator
-// on a temporal field is not a supported predicate, and the resolution is to
-// refuse it at the shared validation boundary, which makes both evaluators'
-// behaviour unreachable. Aligning here would specify semantics for a predicate
-// that is being withdrawn.
+// A temporal meta field (creationDate / lastUpdateTime) bridges to an RFC3339
+// string. A text or pattern operator on it is refused by operand admission on
+// the leaf ConditionToFilter builds, which declares the field ZonedDateTime.
 func (n *preparedNode) storedAll(data []byte, meta EntityMeta) []gjson.Result {
 	if n.source == SourceMeta {
 		r, _ := metaGjsonResult(n.path, meta)

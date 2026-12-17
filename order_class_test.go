@@ -51,23 +51,16 @@ func TestClassifyType(t *testing.T) {
 }
 
 // TestClassifyTypesFold_TemporalFoldedToText exercises the shared unification
-// core through a caller-supplied fold, the shape the engine's ORDER-BY
-// classification uses: it folds temporal subtypes onto OrderText, decoupling
-// the SORT path from the FILTER path (which keeps OrderTemporal — do not
-// change ClassifyType). A data-temporal field is stored as its bare ISO-8601
-// string, and ISO-8601 lexical order IS chronological order and is
-// byte-identical across every backend: memory bytes.Compare (OrderText),
-// postgres COLLATE "C", sqlite COLLATE BINARY. Sorting it as OrderTemporal
-// would instead demand an epoch-ms normalization the bare stored subtype
-// cannot supply (offset-less "2024-09-09"/"2024"), which each backend degrades
-// differently — memory ties on Num=0, postgres yields NULL, sqlite coerces
-// leading digits — producing three divergent orderings (and, with no residual,
-// a wrong pushed LIMIT/OFFSET page).
+// core through a caller-supplied fold that maps temporal types onto OrderText.
+// A sort uses it for a field that declares several string-kind types, such as
+// [String, LocalDate]: the field has no single chronological order, so it
+// unifies to OrderText and sorts by its stored text, rather than erroring on
+// mixed class. A numeric type beside a temporal or text one still errors.
 //
-// Because temporal folds to OrderText, a polymorphic [String, LocalDate] field
-// unifies to OrderText and sorts lexically rather than erroring on mixed
-// class, while a genuinely inconsistent mix (numeric vs temporal/text) still
-// errors.
+// The order of stored date text is not chronological: "...00.5Z" sorts before
+// "...00Z", and offsets misorder. A field of one date or time type therefore
+// sorts with OrderTemporal, unfolded (TestOrderTemporal_DataField). The rows
+// with one type only pin what the fold does to each class.
 func TestClassifyTypesFold_TemporalFoldedToText(t *testing.T) {
 	fold := func(k spi.OrderKind) spi.OrderKind {
 		if k == spi.OrderTemporal {
@@ -81,14 +74,14 @@ func TestClassifyTypesFold_TemporalFoldedToText(t *testing.T) {
 		want  spi.OrderKind
 		isErr bool
 	}{
-		{"localdate sorts as text", []spi.DataType{spi.LocalDate}, spi.OrderText, false},
-		{"localdatetime sorts as text", []spi.DataType{spi.LocalDateTime}, spi.OrderText, false},
-		{"year sorts as text", []spi.DataType{spi.Year}, spi.OrderText, false},
-		{"zoneddatetime sorts as text", []spi.DataType{spi.ZonedDateTime}, spi.OrderText, false},
+		{"localdate folds to text", []spi.DataType{spi.LocalDate}, spi.OrderText, false},
+		{"localdatetime folds to text", []spi.DataType{spi.LocalDateTime}, spi.OrderText, false},
+		{"year folds to text", []spi.DataType{spi.Year}, spi.OrderText, false},
+		{"zoneddatetime folds to text", []spi.DataType{spi.ZonedDateTime}, spi.OrderText, false},
 		{"string stays text", []spi.DataType{spi.String}, spi.OrderText, false},
 		{"integer stays numeric", []spi.DataType{spi.Integer}, spi.OrderNumeric, false},
 		{"bool stays bool", []spi.DataType{spi.Boolean}, spi.OrderBool, false},
-		{"nullable localdate sorts as text", []spi.DataType{spi.LocalDate, spi.Null}, spi.OrderText, false},
+		{"nullable localdate folds to text", []spi.DataType{spi.LocalDate, spi.Null}, spi.OrderText, false},
 		{"mixed string+localdate unifies to text", []spi.DataType{spi.String, spi.LocalDate}, spi.OrderText, false},
 		{"mixed localdate+string unifies to text", []spi.DataType{spi.LocalDate, spi.String}, spi.OrderText, false},
 		{"mixed numeric+temporal still errors", []spi.DataType{spi.Integer, spi.LocalDate}, 0, true},
@@ -118,7 +111,7 @@ func TestClassifyTypesFold_TemporalFoldedToText(t *testing.T) {
 
 // TestClassifyTypesFold_NilFoldIsClassifyType pins the documented equivalence
 // ClassifyTypesFold(t, nil) == ClassifyType(t): a caller passing no fold must
-// get the unfolded FILTER-path classification, temporal included.
+// get the unfolded classification, temporal included.
 func TestClassifyTypesFold_NilFoldIsClassifyType(t *testing.T) {
 	in := []spi.DataType{spi.LocalDate, spi.Null}
 	got, err := spi.ClassifyTypesFold(in, nil)
@@ -135,18 +128,20 @@ func TestClassifyTypesFold_NilFoldIsClassifyType(t *testing.T) {
 }
 
 func TestResolveMetaField(t *testing.T) {
-	// All six canonical meta sort fields must resolve with exact Source, Path, and Kind.
-	// A copy-paste error on Kind (e.g. Text vs Temporal) will fail this table.
+	// All six canonical meta sort fields must resolve with exact Source, Path,
+	// Kind and Type. A copy-paste error on Kind (e.g. Text vs Temporal) or Type
+	// will fail this table.
 	cases := []struct {
 		name string
 		kind spi.OrderKind
+		typ  spi.DataType
 	}{
-		{"state", spi.OrderText},
-		{"creationDate", spi.OrderTemporal},
-		{"lastUpdateTime", spi.OrderTemporal},
-		{"transitionForLatestSave", spi.OrderText},
-		{"transactionId", spi.OrderText},
-		{"id", spi.OrderText},
+		{"state", spi.OrderText, spi.String},
+		{"creationDate", spi.OrderTemporal, spi.ZonedDateTime},
+		{"lastUpdateTime", spi.OrderTemporal, spi.ZonedDateTime},
+		{"transitionForLatestSave", spi.OrderText, spi.String},
+		{"transactionId", spi.OrderText, spi.UUIDType},
+		{"id", spi.OrderText, spi.UUIDType},
 	}
 	for _, c := range cases {
 		mf, ok := spi.ResolveMetaField(c.name)
@@ -163,6 +158,9 @@ func TestResolveMetaField(t *testing.T) {
 		if mf.Kind != c.kind {
 			t.Errorf("%s: Kind = %v, want %v", c.name, mf.Kind, c.kind)
 		}
+		if mf.Type != c.typ {
+			t.Errorf("%s: Type = %v, want %v", c.name, mf.Type, c.typ)
+		}
 	}
 
 	// Negative: unknown and nested paths must not resolve.
@@ -172,33 +170,6 @@ func TestResolveMetaField(t *testing.T) {
 	// A dotted name is not a map key — this enforces "no nested meta paths".
 	if _, ok := spi.ResolveMetaField("label.position.x"); ok {
 		t.Fatal("nested meta path must not resolve")
-	}
-}
-
-// TestIsTemporalMetaField pins the temporal routing derived from the meta
-// vocabulary — the predicate ConditionToFilter uses to decide whether a
-// lifecycle leaf is stamped CoerceTemporal/[ZonedDateTime] or
-// CoerceNone/[String]. It is deliberately NOT alias-aware: callers must
-// canonicalize "previousTransition" first, which is why the raw alias is
-// asserted false here.
-func TestIsTemporalMetaField(t *testing.T) {
-	cases := []struct {
-		field string
-		want  bool
-	}{
-		{"creationDate", true},
-		{"lastUpdateTime", true},
-		{"state", false},
-		{"transitionForLatestSave", false},
-		{"transactionId", false},
-		{"id", false},
-		{"previousTransition", false}, // alias, must be canonicalized by the caller
-		{"nope", false},
-	}
-	for _, c := range cases {
-		if got := spi.IsTemporalMetaField(c.field); got != c.want {
-			t.Errorf("IsTemporalMetaField(%q) = %v, want %v", c.field, got, c.want)
-		}
 	}
 }
 

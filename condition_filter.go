@@ -14,12 +14,10 @@ import (
 // supported way to produce a Filter that the leaf-comparison kernel
 // ([Prepare] / [EvalLeaf]) will evaluate correctly.
 //
-// It lives in the SPI, not in the engine, because a backend that
-// self-executes a search — one that receives a serialized condition rather
-// than a ready-made Filter, e.g. an async search job it runs itself — has no
-// other way to reach the kernel. Without it such a backend must ship a second
-// evaluator, which then drifts from this one and answers the same query
-// differently.
+// It lives in the SPI, beside the kernel, so that every Filter is produced by
+// one implementation. A store does not call it to run an async job of its
+// own: it takes the job's Filter from [AsyncSearchRunner.PrepareJob], which
+// calls it (see [SelfExecutingSearchStore]).
 //
 // # jsonPath must be JSON Path nomenclature
 //
@@ -68,41 +66,21 @@ import (
 // [ModelDescriptor.Schema]. It supplies each data leaf's declared types,
 // which the kernel dispatches on.
 //
-// A nil or incomplete fields map does not error, and the result is worse than
-// either "correct" or "empty": it is INTERNALLY INCONSISTENT. An empty
-// declared set does not degrade every leaf the same way, because the kernel
-// only consults declared types for the leaves that need a type slot to
-// compare in:
+// A nil or incomplete fields map is not an error here, but the filter it gives
+// is not a working one. A data leaf whose path has no entry gets an empty
+// declared set, and what follows depends on the operator:
 //
-//   - The EIGHT COMPARISON AND ORDERING leaves ANNIHILATE to false: EQUALS,
-//     NOT_EQUAL, GREATER_THAN, GREATER_OR_EQUAL, LESS_THAN, LESS_OR_EQUAL,
-//     BETWEEN, BETWEEN_INCLUSIVE. ExpandLeaf engages no type bucket, errors,
-//     and evalLeafFilter swallows that into a non-match.
-//   - The OTHER EIGHTEEN evaluate NORMALLY, because they never needed a
-//     declared type. Presence: IS_NULL, NOT_NULL — decided purely from
-//     whether the stored value is present and non-null (see ExpandLeaf's
-//     kindUnary arm, which returns before declared is read), so they are NOT
-//     comparisons despite the null operand. String and pattern: CONTAINS,
-//     NOT_CONTAINS, STARTS_WITH, NOT_STARTS_WITH, ENDS_WITH, NOT_ENDS_WITH,
-//     LIKE, MATCHES_PATTERN, and the case-insensitive family IEQUALS,
-//     INOT_EQUAL, ICONTAINS, INOT_CONTAINS, ISTARTS_WITH, INOT_STARTS_WITH,
-//     IENDS_WITH, INOT_ENDS_WITH — all handled by ExpandLeaf's kindStringOp
-//     arm, which compares stringified forms and never reads declared.
+//   - Every operator that takes an operand needs a declared type for the
+//     operand to have: the comparisons, the ranges, and the text and pattern
+//     operators alike. [Prepare] rejects such a leaf, and with it the whole
+//     filter, with [ErrUnevaluableLeaf] wrapping [ErrOperandTypeMismatch].
+//   - The two presence operators, IS_NULL and NOT_NULL, take no operand, and
+//     the declared set decides nothing for them: the answer is whether the
+//     stored value is present and non-null.
 //
-// The negated and case-insensitive string operators are easy to overlook
-// here: ICONTAINS resembles a comparison but is not one, and it keeps
-// evaluating against a nil declared set exactly as CONTAINS does.
-//
-// So a condition mixing the two kinds yields wrong answers in a
-// structure-dependent direction, not merely fewer: under AND a dropped
-// comparison conjunct removes rows that should have matched, while under OR a
-// surviving string disjunct admits rows the failed comparison was supposed to
-// exclude. Both are silent.
-//
-// This is strictly more dangerous than uniformly returning nothing, which at
-// least looks like an anomaly. Callers that cannot supply declared types
-// should treat that as an error and refuse the query, rather than proceeding
-// with a filter that is part-evaluated and part-annihilated.
+// So a valid condition is refused as if the caller had sent a bad one. A
+// caller that cannot supply declared types should treat that as its own error
+// and refuse the query before translating it.
 //
 // Meta leaves are unaffected: their types come from the static meta
 // vocabulary, not from fields, so a nil map does not degrade them at all.
@@ -132,9 +110,7 @@ import (
 // range operand that is not exactly two scalar bounds all fail with an error
 // wrapping [ErrInvalidOperand]. Callers
 // should map that to a client error (400 INVALID_CONDITION), as for
-// [ErrUnknownOperator]. Each would otherwise evaluate to a wrong answer, not
-// an error: a null operand compares as the empty string, so CONTAINS matches
-// every string, and an object compares as its printed form.
+// [ErrUnknownOperator]. None of them is a value a leaf can compare with.
 //
 // # Pattern compilability remains the caller's
 //
@@ -362,7 +338,6 @@ func simpleToFilter(c *predicate.SimpleCondition, fields map[string]FieldDescrip
 		Source:   SourceData,
 		Value:    c.Value,
 		Values:   betweenValues(op, c.Value),
-		Coercion: dataCoercion(key, fields),
 		Declared: fields[key].Types,
 	}, nil
 }
@@ -392,46 +367,25 @@ func betweenValues(op FilterOp, value any) []any {
 	return value.([]any)
 }
 
-// dataCoercion returns CoerceTemporal only if the schema classifies the
-// field's declared type(s) as temporal. A data field discovered as a temporal
-// subtype (content-sniffed ISO-8601 sample values) classifies as
-// [OrderTemporal] via [ClassifyType], so this stamps CoerceTemporal and routes
-// the temporal pushdown path for it. A nil fields map yields CoerceNone.
-func dataCoercion(jsonPath string, fields map[string]FieldDescriptor) FilterCoercion {
-	if fields == nil {
-		return CoerceNone
-	}
-	fd, ok := fields[jsonPath]
-	if !ok {
-		return CoerceNone
-	}
-	if kind, err := ClassifyType(fd.Types); err == nil && kind == OrderTemporal {
-		return CoerceTemporal
-	}
-	return CoerceNone
-}
-
 // lifecycleToFilter translates a LifecycleCondition to a Filter with
 // SourceMeta. The "previousTransition" alias is canonicalized to its
 // storage-vocabulary name "transitionForLatestSave" (see sortableMetaFields —
 // the single source of truth for the meta vocabulary).
 //
-// Coercion is stamped CoerceTemporal for meta fields the vocabulary marks
-// [OrderTemporal] (currently creationDate, lastUpdateTime). Declared is
-// stamped from the same routing since meta fields have fixed types and are
-// NOT drawn from the model fields map: temporal meta leaves declare
-// [ZonedDateTime], every other meta leaf declares [String]. This is why meta
-// filters keep working with a nil fields map while data filters do not.
+// Declared is the one type the vocabulary gives the field ([MetaField].Type),
+// not drawn from the model fields map: UUIDType for id and transactionId,
+// ZonedDateTime for creationDate and lastUpdateTime, String for state and
+// transitionForLatestSave. This is why meta filters keep working with a nil
+// fields map while data filters do not. A name outside the vocabulary gets no
+// type; [Prepare] refuses it by its path.
 func lifecycleToFilter(c *predicate.LifecycleCondition) (Filter, error) {
 	field := c.Field
 	if field == "previousTransition" {
 		field = "transitionForLatestSave"
 	}
-	co := CoerceNone
-	declared := []DataType{String}
-	if IsTemporalMetaField(field) {
-		co = CoerceTemporal
-		declared = []DataType{ZonedDateTime}
+	var declared []DataType
+	if mf, ok := ResolveMetaField(field); ok {
+		declared = []DataType{mf.Type}
 	}
 	op, ok := LookupOperator(c.OperatorType)
 	if !ok {
@@ -446,7 +400,6 @@ func lifecycleToFilter(c *predicate.LifecycleCondition) (Filter, error) {
 		Source:   SourceMeta,
 		Value:    c.Value,
 		Values:   betweenValues(op, c.Value),
-		Coercion: co,
 		Declared: declared,
 	}, nil
 }
@@ -540,10 +493,9 @@ func groupToFilter(c *predicate.GroupCondition, fields map[string]FieldDescripto
 // well-formed positional subscript, "$.tags[0]" started reaching the
 // fields-map lookup — both directly, from a caller-written SimpleCondition,
 // and via [DesugarCondition]'s positional leaves — unfolded, that lookup
-// misses, Declared comes back empty, and per the kernel's type-directed
-// contract an empty declared set silently annihilates the eight comparison
-// and ordering operators to a non-match while the other eighteen keep
-// evaluating: an empty page for data that is present.
+// misses, Declared comes back empty, and [Prepare] rejects a leaf with an
+// operand and an empty declared set: a valid condition on a declared field
+// would be refused as unevaluable.
 //
 // Only the LOOKUP key is folded. This is never the return value that reaches
 // a caller — [Filter.Path] keeps the caller's positional spelling, and any
@@ -574,8 +526,8 @@ func foldSubscriptWildcards(key string) string {
 //
 // It is exported because the "$."-prefixed form is the fields-map key
 // convention: [FieldsMapFromSchema] emits keys in it, and a lookup that
-// misses returns a zero [FieldDescriptor] with no declared types, which
-// annihilates comparison leaves rather than erroring. A caller assembling
+// misses returns a zero [FieldDescriptor] with no declared types, and
+// [Prepare] rejects a comparison leaf without one. A caller assembling
 // fields-map keys must produce the same form this function does, so it is
 // published rather than reimplemented per plugin.
 //

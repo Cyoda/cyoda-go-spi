@@ -13,6 +13,7 @@ import (
 
 func runAsyncSearchSuite(t *testing.T, h Harness, tracker *skipTracker) {
 	runSubtest(t, h, tracker, "CreateAndGet", testASCreateAndGet)
+	runSubtest(t, h, tracker, "CreateAndGet/ConditionVerbatim", testASConditionVerbatim)
 	runSubtest(t, h, tracker, "GetJob/NotFound", testASGetJobNotFound)
 	runSubtest(t, h, tracker, "UpdateStatus/Succeeded", testASUpdateSucceeded)
 	runSubtest(t, h, tracker, "UpdateStatus/Failed", testASUpdateFailed)
@@ -82,6 +83,27 @@ func testASCreateAndGet(t *testing.T, h Harness) {
 	require.NoError(t, err)
 	require.Equal(t, id, got.ID)
 	require.Equal(t, tid, got.TenantID)
+}
+
+// testASConditionVerbatim: SearchJob.Condition is opaque to the store, which
+// returns it byte for byte as given. A condition is any JSON the engine
+// admits: its operand can be a number beyond any database numeric type, and
+// its spelling (key order, white space, a number's exponent, an escaped
+// character) is the client's. A store that parses it into a JSON type of its
+// own refuses such a number, or answers a condition other than the one given.
+func testASConditionVerbatim(t *testing.T, h Harness) {
+	tid := h.NewTenant()
+	ctx := tenantContext(tid)
+	as, err := h.Factory.AsyncSearchStore(ctx)
+	require.NoError(t, err)
+	cond := `{"value": 1e2000000000, "operatorType":"LESS_THAN",  "jsonPath":"$.n", "type":"simple", "x":"\u00e9 \ud800"}`
+	id := newID()
+	job := newSearchJob(h, tid, id)
+	job.Condition = []byte(cond)
+	require.NoError(t, as.CreateJob(ctx, job))
+	got, err := as.GetJob(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, cond, string(got.Condition), "the stored condition is returned byte for byte")
 }
 
 func testASGetJobNotFound(t *testing.T, h Harness) {

@@ -2,13 +2,6 @@ package spi
 
 import "testing"
 
-func TestFilterCoercionZeroValue(t *testing.T) {
-	var f Filter
-	if f.Coercion != CoerceNone {
-		t.Fatalf("zero Filter.Coercion = %v, want CoerceNone", f.Coercion)
-	}
-}
-
 func TestFilterPathGrammarDoc_MatchesValidator(t *testing.T) {
 	// The godoc on Filter.Path is what a plugin author implements against.
 	// It stated that subscripts are outside the grammar and that an array

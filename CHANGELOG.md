@@ -14,6 +14,113 @@ MAINTAINING.md.
 
 ### Breaking
 
+- **`ExpandLeaf` takes the operand with its JSON kind; operands that fit no
+  declared type are refused with `ErrOperandTypeMismatch`; `FilterCoercion`
+  removed** (notified: cyoda/cyoda-go-cassandra#126). An operand has a type on
+  its field only by its own JSON kind: a JSON number has the field's numeric
+  types, a boolean `BOOLEAN`, and a string its own date or time type, else
+  `STRING`, else `UUID` (`StringTypeOf`). A leaf whose operand has no such
+  type, or whose operator does not apply to it (an ordering on a boolean or a
+  UUID, a text operator on a field that does not declare `STRING`, a range
+  whose bounds have two types), is refused: `Prepare` and `PlanPushdown` return
+  an error wrapping both `ErrUnevaluableLeaf` and `ErrOperandTypeMismatch`,
+  with an `*OperandTypeMismatchError` naming the path, the operator, the
+  operand's kind and the declared types. No value is converted from one JSON
+  type to another: a quoted number, a quoted boolean, a number on a text field
+  and a coarse or offset date are refused, and a positive operator compares
+  only stored values of the operand's type (a present value of another type is
+  false for it and true for a negative operator). `ExpandLeaf` takes `operand
+  any` and `values []any`; `Filter.Coercion`, `FilterCoercion`, `CoerceNone`,
+  `CoerceTemporal`, `ExpandTemporalOperand` and `ParseStringOrNull` are
+  removed; `TemporalSubCondition.Op` is always the leaf's operator;
+  `OtherCondition` holds only `STRING`, `BOOLEAN` and `UUID`;
+  `ParseTemporalSubtype` no longer reads a date-time with an offset as a
+  `LOCAL_DATE_TIME`. The new conformance subtest
+  `Searcher/PrepareRefusesMismatchedOperands` requires `Search` to refuse such
+  a filter with `ErrOperandTypeMismatch`. Migration: render `LeafView` (never
+  `Filter.Value`), let `Prepare`'s error through `Search` with `%w`, and send
+  each operand as the JSON kind of the field's type.
+- **Temporal values compare at full precision; `Millis`, `ParseTemporalMillis`
+  removed; `TemporalSubCondition.At`, `TemporalRange.Lo/Hi` are `time.Time`**
+  (notified: cyoda/cyoda-go-cassandra#126). A date or time is compared exactly
+  as written or stamped, to the nanosecond, never cut to milliseconds: an
+  operand and a stored value that differ below a millisecond are different, in
+  a filter and in a sort on `creationDate` or `lastUpdateTime` (`LessByOrder`,
+  where the entity id breaks only a true tie). `TemporalValue.At` replaces
+  `TemporalValue.Millis`; it reads a zone-less type on the UTC wall clock and a
+  `ZONED_DATE_TIME` as its instant, in UTC. `TemporalSubCondition.Millis`
+  becomes `At`, and `TemporalRange.LoMillis` and `HiMillis` become `Lo` and
+  `Hi`. `CompareTemporal` takes two `time.Time` values and no longer takes the
+  `storedOK` and `cmpOK` flags, which had no caller that set them false. The
+  `Searcher/Boundary` case `SubMillisecondDates` compares `Search` with the
+  kernel over date-times 100ns apart. Migration: render the `time.Time` bounds
+  at the precision the store holds the value with; where the store or the
+  expression cannot hold it, classify the leaf `LeafSuperset` and let the
+  kernel re-check.
+- **A data field of one date or time type sorts chronologically;
+  `OrderSpec.Type` added** (notified: cyoda/cyoda-go-cassandra#126). An
+  `OrderSpec` on a data path with Kind `OrderTemporal` carries the field's
+  date or time type in `Type`, and `LessByOrder` orders the stored values of
+  that type at full precision, a `ZONED_DATE_TIME` by instant. A present value
+  of another type sorts after them, by its text, and before absent values, in
+  both directions. A field that declares several string-kind types sorts by
+  its stored text, with Kind `OrderText`. Migration: set `Type` wherever a
+  data path has Kind `OrderTemporal`; a backend whose `ORDER BY` cannot render
+  this order exactly sorts the whole matched set with `LessByOrder` before it
+  pages.
+- **Built-in fields typed; empty built-ins are absent; `LeafView` carries
+  `OperandType`/`Declared`** (notified: cyoda/cyoda-go-cassandra#126).
+  `ConditionToFilter` declares `id` and `transactionId` as `UUID` (they were
+  `STRING`), as `MetaField.Type` states for each built-in field: they compare
+  by value, so the same UUID in the other case is equal, and a text operator,
+  an ordering, a range or an operand that is no UUID is refused with
+  `ErrOperandTypeMismatch`. A string is a UUID only in its 36-character
+  hyphenated form, in either case: braces, `urn:uuid:` and 32 bare digits are
+  no longer read as one, stored or as an operand. An empty `state`,
+  `transitionForLatestSave` or `transactionId` is an absent value: `IS_NULL`
+  matches it, so `transactionId IS_NULL` selects the writes outside a
+  transaction, and no operator with an operand does, a negative one included.
+  A built-in field's type is fixed: `Prepare` gives a meta leaf with an empty
+  `Declared` its `MetaField.Type` and refuses (`ErrUnevaluableLeaf`) one that
+  declares any other type, so no backend is handed `creationDate` as `STRING`
+  or `state` as a number. `IsTemporalMetaField` is removed; read
+  `ResolveMetaField(name).Type`. `LeafView` has `OperandType`, `Declared` and
+  `StoredTextSelectsDates`, which reports a text comparison other than `EQ` on
+  a field that also declares a date or time type: a test of the plain stored
+  text also selects stored dates there, so such a leaf is at most
+  `LeafSuperset` unless the query excludes them. `PlanPushdown` still hands no
+  negative operator to the classifier. It no longer holds back a text operator
+  on `creationDate` or `lastUpdateTime`, which `Prepare` refuses. The
+  `Searcher/Boundary` cases `MixedTextAndDates`, `EmptyTransactionId` and
+  `EmptyState` are new. Migration: render the `UUID` condition on `id` and
+  `transactionId` as its canonical text, read an empty text in those columns
+  as absent in every predicate, drop any branch for a built-in field declared
+  as a type its column does not hold, and classify a leaf for which
+  `StoredTextSelectsDates` is true `LeafSuperset`.
+- **Group keys are typed; `GroupExpr.Declared` added** (notified:
+  cyoda/cyoda-go-cassandra#126). `GroupKeyEntry.Value` holds the stored value
+  under its type and no longer its JSON text: a number is a `json.Number` in
+  one spelling per value, so `5`, `5.0` and `5e0` are one group and the text
+  `"5"` is another; a boolean is a `bool`; a date or time is its canonical
+  ISO-8601 text, a `ZONED_DATE_TIME` in UTC, so two offsets of one instant are
+  one group (an instant whose year in UTC is outside 0000 to 9999 is written
+  at the offset of the fewest whole hours that brings it inside); other text
+  is itself; null, an absent value, an object and an
+  array are nil. The caller fills `GroupExpr.Declared` with the types the
+  schema declares at the path. A stored date or time whose type is not among
+  them, where `STRING` is not either, has no key: a `GroupedAggregator`
+  returns an error wrapping `ErrStaleSchema`, or declines. `GroupExpr` can no
+  longer be compared with `==`. The new conformance subtests
+  `GroupedAggregator/TypedKeys/*` compare a native grouping with these groups,
+  Go type and `GroupKeyEntry.Path` included, and accept a declined request.
+  `Path` is `"state"` for the state and `GroupExpr.Path` unchanged for a data
+  path. Migration: return the keys `GroupKeyValue` defines, with
+  `CanonicalNumberKey` for a number, and decline with
+  `ErrAggregationNotPushdownable` every path the query language cannot group
+  so exactly.
+- **`NumericFloat` is removed.** It had no caller (notified:
+  cyoda/cyoda-go-cassandra#126). Migration: use `JSONNumberFloat64` or a
+  type switch.
 - **`EntityVersionMeta.Transition`.** `EntityStore.GetVersionMetadata` returns
   the `TransitionForLatestSave` each version was saved with, and an empty
   value on a DELETED tombstone. Migration: an implementor keeps the transition
@@ -39,6 +146,147 @@ MAINTAINING.md.
   storage-key spellings (`entity_id`, `version`, `created_at`, `updated_at`,
   `model_name`, `model_version`, `change_type`, `transaction_id`) are no
   longer recognised. Migration: build meta filters from the six names.
+- **A grouped aggregate that is not computed exactly is not finite.** For an
+  aggregate it cannot compute exactly, a `GroupedAggregator` returns a value
+  that is not a finite number (NaN or ±Inf) in
+  `GroupedAggregateBucket.Aggregations`, or declines the request with
+  `ErrAggregationNotPushdownable`. The caller answers a request whose result
+  holds a value that is not finite through its own tally over
+  `EntityStore.Iterate`. Breaking because an implementor that returns a finite
+  value standing in for the true one, for example a sum whose running total
+  left float64 on the way, now answers wrongly (notified:
+  cyoda/cyoda-go-cassandra#126). Migration: return a value that is not finite,
+  or decline, wherever the aggregate cannot be computed exactly.
+- **`Search` returns every row the filter kernel matches, at the limits of the
+  types too.** The new conformance group `Searcher/Boundary` compares `Search`
+  with the kernel for operands and stored numbers beyond binary64, numbers
+  that need more than 17 digits, number and string operands on a field of
+  numbers and text, boolean and string operands on a field of booleans and
+  text, year and date operands on a field of both, date-time and string
+  operands on a field of both, string operators on a field of dates and text,
+  an empty suffix, a UUID in the other case, date-times that differ below a
+  millisecond, a `[0]` position on a value that is no array, text operands
+  that hold U+0000 on a data field and on `state`, and an empty `state` and
+  `transactionId`. Breaking because the cases fail on an implementor whose
+  pushed predicate loses such a row (notified: cyoda/cyoda-go-cassandra#126).
+  Migration: push only a predicate that selects every row the kernel matches
+  (`PlanPushdown`), and re-check the rest.
+- **The conformance suite compares stored values of every kind with the
+  kernel.** `Searcher/Ordered/DataDates` and `Iterable/Ordered/DataDates` sort
+  a field of dates that also holds text, numbers and other values;
+  `Searcher/Ordered/Metadata` and `Iterable/Ordered/Metadata` sort by every
+  built-in field, with an empty state and transaction id as absent values;
+  `Searcher/MetaDatePrecision` compares two neighbouring stamps with operands
+  finer than they are; `GroupedAggregator/MixedValues` and
+  `GroupedAggregator/BoundCountsGroups` group by such a field, with a sum.
+  Breaking because the cases fail on an implementor that orders, compares or
+  groups such values in a way of its own. Migration: use the kernel's rules,
+  with the three functions under Added.
+- **A self-executing async search store prepares and words every job through
+  the engine's `AsyncSearchRunner`; the `SelfExecuting()` marker is replaced
+  by `UsesAsyncSearchRunner()`** (notified: cyoda/cyoda-go-cassandra#127). The
+  engine gives the factory an `AsyncSearchRunner` with the new option
+  `WithAsyncSearchRunner` (read with `FactoryConfig.AsyncSearchRunner`), as
+  it gives the clock, and makes it ready before it calls `Start`. Its
+  `PrepareJob(ctx, tenant, model, condition, searchOpts)` holds the job's
+  stored condition to the tenant's current model, translates and prepares it,
+  and returns a `PreparedJob` (the `Filter`, its `PreparedFilter` and the
+  `OrderBy` to order results by); `FailureReason(ctx, jobID, err)` returns the
+  reason to record. The store takes the filter and order only from
+  `PrepareJob`, re-checks every candidate row, orders by the specs
+  (`LessByOrder`, `MergeOrdered`), records every failure's reason only from
+  `FailureReason`, calls it for no cancelled job or revoked shard, serves the
+  reason of the failed shard with the lowest id, and, given no runner, refuses
+  `CreateJob`. A store that has not adopted this no longer satisfies
+  `SelfExecutingSearchStore`, and the engine runs its jobs itself.
+  `SearchJob.Condition` is opaque to every store, which returns it byte for
+  byte (new conformance case `AsyncSearch/CreateAndGet/ConditionVerbatim`: a
+  condition can hold a number beyond any database numeric type). New sentinels:
+  `ErrSearchCeilingExceeded` (a store's async time limit; it replaces the
+  engine's duck-typed `SearchCeilingExceeded() bool` marker) and
+  `ErrRecoveredPanic` (a store's recovered panic), and `ErrStorageUnavailable`
+  (a transient storage outage; it replaces the engine's duck-typed
+  `StorageUnavailable() bool` marker, which the engine no longer reads, so a
+  store's outage now matches only through `errors.Is`);
+  `ErrSearchResultLimitExceeded` also marks a self-executing job's
+  result-count limit. The new suite `spitest.SelfExecutingSearchConformance`,
+  with a `SelfExecutingHarness` and the `ShardFault` kinds it injects, checks
+  these rules with a stub runner, including that every row is re-checked
+  with the prepared filter and that the lowest failed shard's reason wins in
+  either order of failure. Migration: implement `UsesAsyncSearchRunner()` in
+  place of `SelfExecuting()`, call `PrepareJob` in each shard and
+  `FailureReason` for each failed shard, wrap the four sentinels (an error
+  type with a `StorageUnavailable()` method wraps `ErrStorageUnavailable` or
+  reports it from an `Is` method instead), delete any condition parser,
+  evaluator or comparator of the store's own, and run the suite.
+
+### Added
+
+- **`PlanPushdown`: one split of a filter for storage plugins.** It returns
+  the tree to render in the plugin's query language and the filter to
+  re-check, from the plugin's classification of each leaf (`LeafResidual`,
+  `LeafSuperset`, `LeafExact`). A leaf is handed over as a `LeafView`, the
+  operand as the kernel resolved it against the declared types; a plugin
+  renders that instead of `Filter.Value`. The package doc states the contract:
+  a pushed predicate never under-selects.
+- **`NumericAdmissionOf`**: the rule of `AdmitsNumeric` per type as data, for
+  a plugin to render.
+- **`LimitNumericCondition`**: rewrites a numeric condition whose operand is
+  beyond a backend's numeric type into one within its limits, or decides it.
+  `Decimal.ExponentString` writes such an operand without expanding it.
+- **`AggregateAccumulator`**: one definition of sum, average, minimum,
+  maximum and sample standard deviation over float64 samples, for a plugin
+  that aggregates in process and for the engine's tally. A result is finite
+  whenever the true one is: the running values are kept in units of a power
+  of two above the largest sample, so neither a sum on the way to an average
+  nor a square in the standard deviation decides the answer by leaving
+  float64.
+- **`GroupKeyValue`**: the group-key rule for a grouped request, the typed key
+  of one group-by dimension for an entity: its state, or the value at a data
+  path under the types `GroupExpr.Declared` names. The engine's tally and a
+  plugin that groups in process key their buckets with it. An `EQUALS` with a
+  key that is not nil selects exactly the stored values of its group, provided
+  that the declared types cover those values, as the newest schema does. A
+  stored date or time that the declared types do not cover is refused with
+  `ErrStaleSchema`.
+- **`GroupKeyOfJSON`**: the key `GroupKeyValue` gives, from the JSON text of
+  the value alone, for a plugin whose query groups by the stored value.
+- **`StoredInstantCondition`**: a comparison of `creationDate` or
+  `lastUpdateTime` with an operand finer than the store's column, restated in
+  the column's units, which the caller names, so that it stays exact.
+- **`LeafView.SelectsEmptyText`**: whether a text comparison selects the empty
+  text, which a store that holds an absent built-in field as one has to leave
+  out.
+- **`CanonicalNumberKey`, `TemporalValue.Canonical`, `CompareGroupKeyValue`**:
+  the one spelling of a number and of a date or time in a group key, and the
+  order of the group keys of a dimension: nil, false, true, numbers by value,
+  then strings by meaning — ranked by their type on the dimension (YEAR,
+  YEAR_MONTH, LOCAL_DATE, LOCAL_DATE_TIME, ZONED_DATE_TIME, LOCAL_TIME,
+  STRING, UUID, then a string with no type on it), a date or time
+  chronologically at full precision, any other string by bytes. A
+  number is written without an exponent unless that takes more than 20 zeros
+  beyond its significant digits.
+- **`GroupKeyOrder`, `NewGroupKeyOrder`**: a group key with its place in the
+  order of `CompareGroupKeyValue` worked out once, for sorting many keys
+  without reading each key under the dimension's types at every comparison.
+- **`EncodeGroupKey`**: a group key as one string, for a map of buckets: two
+  keys have one encoding exactly when their values are equal, value by value,
+  so the number 5 and the string "5" are two buckets. The engine's tally and
+  a plugin that groups in process key their bucket maps with it.
+- **`AggregateSample`**: the sample rule for a grouped request, the JSON
+  number at a data path read with `JSONNumberFloat64`, and no sample for any
+  other value or a number beyond float64. The engine's tally and a plugin
+  that aggregates in process read their samples with it.
+- **`JSONNumberFloat64`**: the float64 a stored JSON number literal stands
+  for, correctly rounded, infinite beyond float64 and zero when nearer to 0
+  than to the smallest subnormal, read in full however long the literal and
+  its exponent are, in time linear in its length. The engine's
+  grouped-statistics tally reads stored numbers with it, and a plugin's
+  native aggregate must agree with it.
+- **`spitest.PushdownSoundness` and `spitest.FuzzPushdown`** compare a
+  plugin's pushed predicate, its `Search` and the kernel over a fixed corpus
+  and the filters built from it. `spitest.PushdownStoredNumbers` returns the
+  corpus's numbers.
 
 ## [0.9.1] - 2026-11-24
 

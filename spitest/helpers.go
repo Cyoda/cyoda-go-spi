@@ -47,7 +47,7 @@ func newEntity(t *testing.T, modelName, id string, payload map[string]any) *spi.
 // Note: Commit and Rollback are called with txCtx (not the caller's ctx)
 // so that backends which embed transaction state in the context (e.g.
 // Cassandra) can locate the transaction object.
-func withTx(t *testing.T, h Harness, ctx spiCtx, fn func(txCtx spiCtx)) {
+func withTx(t testing.TB, h Harness, ctx spiCtx, fn func(txCtx spiCtx)) {
 	t.Helper()
 	tm, err := h.Factory.TransactionManager(ctx)
 	require.NoError(t, err)

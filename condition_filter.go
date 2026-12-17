@@ -14,12 +14,10 @@ import (
 // supported way to produce a Filter that the leaf-comparison kernel
 // ([Prepare] / [EvalLeaf]) will evaluate correctly.
 //
-// It lives in the SPI, not in the engine, because a backend that
-// self-executes a search — one that receives a serialized condition rather
-// than a ready-made Filter, e.g. an async search job it runs itself — has no
-// other way to reach the kernel. Without it such a backend must ship a second
-// evaluator, which then drifts from this one and answers the same query
-// differently.
+// It lives in the SPI, beside the kernel, so that every Filter is produced by
+// one implementation. A store does not call it to run an async job of its
+// own: it takes the job's Filter from [AsyncSearchRunner.PrepareJob], which
+// calls it (see [SelfExecutingSearchStore]).
 //
 // # jsonPath must be JSON Path nomenclature
 //

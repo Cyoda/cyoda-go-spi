@@ -161,8 +161,25 @@ var ErrGroupCardinalityExceeded = errors.New("group cardinality exceeded ceiling
 // ErrSearchResultLimitExceeded is returned by an EntityStore whose direct
 // search (EntityStore.Search) matched more entities than the configured
 // result-limit cap (bounded-or-fail contract). The engine maps it to a
-// client-facing 400.
+// client-facing 400. A [SelfExecutingSearchStore] wraps it for an async job
+// whose matches exceed a result-count limit of its own, and gives that error
+// to [AsyncSearchRunner.FailureReason], which records SEARCH_RESULT_LIMIT.
 var ErrSearchResultLimitExceeded = errors.New("search result limit exceeded")
+
+// ErrSearchCeilingExceeded is wrapped by a store's error for an async search
+// whose scan ran past the time limit the store bounds async search with. The
+// engine records a fixed reason for it, which names no backend's setting: the
+// caller narrows the query, or the operator raises or disables the limit. A
+// [SelfExecutingSearchStore] wraps it for its own time limit and gives the
+// error to [AsyncSearchRunner.FailureReason].
+var ErrSearchCeilingExceeded = errors.New("async search ceiling exceeded")
+
+// ErrRecoveredPanic is wrapped by a [SelfExecutingSearchStore]'s error for a
+// shard whose panic it recovered. Given to [AsyncSearchRunner.FailureReason],
+// it marks the node's state as unverified, as a panic the engine recovers
+// does, and the job's reason is a server error with a ticket. The store logs
+// the panic's value and stack itself.
+var ErrRecoveredPanic = errors.New("recovered panic")
 
 // ErrAggregationNotPushdownable signals that a GroupedAggregator
 // implementation cannot safely push down a specific request shape; the

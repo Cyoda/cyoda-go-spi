@@ -20,20 +20,18 @@ type SearchJob struct {
 	// every other predicate surface here (EntityStore.Search,
 	// EntityStore.Iterate, GroupedAggregate) takes a Filter.
 	//
-	// For a store the engine executes, this field is OPAQUE: persist it and
-	// return it unchanged. The engine reads it back and translates it itself.
+	// It is OPAQUE to every store: persist it and return it byte for byte,
+	// without parsing it into a JSON type of the store's own, which could
+	// refuse a number beyond its range or respell one. The
+	// engine reads it back and translates it itself. A store the engine
+	// executes never reads it; a [SelfExecutingSearchStore] passes it, with
+	// SearchOpts, to [AsyncSearchRunner.PrepareJob] and runs the filter and
+	// order that returns. No store parses, translates or evaluates it.
 	//
-	// For a [SelfExecutingSearchStore] it is the input to execution, and the
-	// obligations on that interface apply — translate it with
-	// [ConditionToFilter], do not parse or evaluate it independently.
-	//
-	// The shape is settled and permanent. Carrying a translated Filter here
-	// instead was considered and rejected: [ConditionToFilter] and
-	// [FieldsMapFromSchema] already live in this module, so a self-executing
-	// store can translate with the kernel's own code, which is what actually
-	// prevents divergence. Moving the translation to submission time would
-	// also have to define what happens when a condition does not translate,
-	// at the one point the engine has already stepped out.
+	// The shape is settled. Carrying a translated Filter here instead was
+	// considered and rejected: a job runs on the schema its node holds when
+	// it runs, which can be newer than the one at submission, so the engine
+	// translates when the job runs, not when it is submitted.
 	Condition json.RawMessage
 
 	PointInTime time.Time
@@ -75,43 +73,102 @@ type SearchJob struct {
 	StaleClaims int64
 }
 
-// SelfExecutingSearchStore is implemented by AsyncSearchStore variants whose
-// CreateJob method also kicks off per-shard execution and result persistence.
-// The domain SearchService detects this via a type assertion after CreateJob
-// and skips its own background-execution goroutine for these stores.
+// SelfExecutingSearchStore is implemented by an AsyncSearchStore whose
+// CreateJob also starts the job's execution and persists its results itself,
+// for example across shards on several nodes. The engine detects it with a
+// type assertion and runs no executor of its own for its jobs: it does not
+// call SaveResults, UpdateJobStatus, Heartbeat, ClaimStale, ClearResults or
+// Release on it, and such a store may refuse or no-op them.
 //
-// Memory and Postgres do NOT implement this — their CreateJob only persists
-// the job row, and the SearchService spawns a background goroutine to perform
-// the actual search. A backend with native distributed execution can opt in
-// by implementing this interface; its CreateJob is expected to dispatch work
-// and persist results itself.
+// A store the engine executes does NOT implement it: its CreateJob only
+// persists the job, and the engine runs the search.
 //
-// Self-executing stores may reject SaveResults (they persist results as a
-// side effect of CreateJob's own dispatch, not via a caller-driven stream)
-// and no-op Heartbeat, ClaimStale, ClearResults, and Release — liveness and reclaim
-// are meaningless for a store that owns execution outright.
+// # Obligation
 //
-// # Predicate obligation
+// The engine's rules for a job hold on every store: its condition is held to
+// the tenant's current model and translated, its order is the client's
+// orderBy, and its failure is worded by the engine. A self-executing store
+// keeps only the scan: where its shards run, how they read rows, and how it
+// persists results. It meets the engine's rules through the
+// [AsyncSearchRunner] it is given with [WithAsyncSearchRunner]:
 //
-// This is the ONLY interface for which [SearchJob.Condition] is load-bearing:
-// an engine-executed store persists that field and never reads it, while a
-// self-executing store must act on it with no engine present.
+//   - Take the filter, the prepared filter and the order only from
+//     [AsyncSearchRunner.PrepareJob]. Re-check every candidate row with the
+//     prepared filter ([PreparedFilter.Match]), and order the results by the
+//     returned specs ([LessByOrder] within a shard, [MergeOrdered] across
+//     shards). Ship no condition parser, evaluator or comparator of its own:
+//     a second implementation answers the same query differently from every
+//     other backend.
+//   - Record a failed job's reason only from [AsyncSearchRunner.FailureReason],
+//     for every failure: a refusal from PrepareJob, a panic the store recovers
+//     (wrapped in [ErrRecoveredPanic]), a time limit of its own (wrapped in
+//     [ErrSearchCeilingExceeded]), a result-count limit (wrapped in
+//     [ErrSearchResultLimitExceeded]), and any other error. No text of the
+//     store's own is recorded as a reason.
+//   - A cancelled job or a revoked shard is not a failure. When the job's or
+//     the shard's context has ended, end the shard on the cancel or revoke
+//     path and do not call FailureReason.
+//   - Serve one reason per failed job: the reason recorded by the failed
+//     shard with the lowest shard id. Each shard calls FailureReason once,
+//     for its own failure.
+//   - Take no job before the factory's Start (see [Startable]): the engine
+//     makes the runner ready before it calls Start.
+//   - Given no runner, refuse to create a job: CreateJob returns an error and
+//     persists nothing.
 //
-// Such a store MUST derive its predicate through this module —
-// [FieldsMapFromSchema] over the model schema, then [ConditionToFilter], then
-// [Prepare] / [PreparedFilter.Match] — and MUST NOT ship its own condition
-// parser or leaf comparator. A second implementation of either is not a local
-// choice: it silently answers the same query differently from every other
-// backend, and it has already happened once, diverging on numeric precision,
-// BETWEEN inclusivity, absent-field handling for negative operators, pattern
-// anchoring and array comparison.
+// Each shard calls PrepareJob on its own node, so it prepares on that node's
+// read of the model.
 //
-// Passing a nil or partial fields map does not satisfy this: [Prepare] rejects
-// a comparison leaf that has no declared type, so a valid condition fails. See
-// [ConditionToFilter].
+// The conformance suite spitest.SelfExecutingSearchConformance checks these
+// rules with a stub runner.
 type SelfExecutingSearchStore interface {
 	AsyncSearchStore
-	SelfExecuting()
+
+	// UsesAsyncSearchRunner states that the store meets the obligation above:
+	// it prepares every job and words every failure through the
+	// [AsyncSearchRunner] it was given. It is the anchor of that obligation,
+	// so a store written before the runner existed does not satisfy this
+	// interface, and the engine runs its jobs itself instead.
+	UsesAsyncSearchRunner()
+}
+
+// AsyncSearchRunner is the engine's part of an async job that a
+// [SelfExecutingSearchStore] runs: preparing the job and wording its failure,
+// so that every backend refuses, translates, orders and words a failure
+// alike. The engine gives it to the store factory with [WithAsyncSearchRunner].
+// It is safe for concurrent use.
+type AsyncSearchRunner interface {
+	// PrepareJob prepares a job for its scan, from the job's tenant, model,
+	// Condition and SearchOpts as the job record holds them. It holds the
+	// condition to the tenant's current model, as the engine holds a job it
+	// runs itself, translates it and prepares it, and decodes the order.
+	//
+	// It reads only the given tenant's model. A refusal is an error to give
+	// to FailureReason, as is every other error it returns.
+	PrepareJob(ctx context.Context, tenant TenantID, model ModelRef, condition, searchOpts json.RawMessage) (PreparedJob, error)
+
+	// FailureReason returns the reason to record for a job that failed with
+	// err, and logs the failure once per call. The reason holds only the
+	// engine's text: an error the engine does not recognise, through the
+	// sentinels named in the [SelfExecutingSearchStore] obligation or an
+	// error of its own, is recorded as a server error with a ticket, and its
+	// text reaches the log only.
+	FailureReason(ctx context.Context, jobID string, err error) string
+}
+
+// PreparedJob is a job ready for its scan, as [AsyncSearchRunner.PrepareJob]
+// returns it.
+type PreparedJob struct {
+	// Filter is the job's condition, translated. A store may push it down to
+	// narrow the rows it reads; every row it reads is still re-checked with
+	// Prepared.
+	Filter Filter
+
+	// Prepared is Filter prepared, the check every candidate row passes.
+	Prepared PreparedFilter
+
+	// OrderBy is the order of the job's results. It is never empty.
+	OrderBy []OrderSpec
 }
 
 // AsyncSearchStore provides persistence for async search jobs and their

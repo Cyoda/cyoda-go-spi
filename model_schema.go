@@ -12,9 +12,9 @@ import (
 // FieldDescriptor "fields map" that [ConditionToFilter] needs in order to
 // stamp [Filter.Declared].
 //
-// It lives in the SPI so a storage plugin that self-executes a search can go
-// from the bytes it already holds ([ModelDescriptor.Schema]) to a fields map
-// without importing the engine. The mutation/discovery half of the model
+// It lives in the SPI so that a storage plugin can go from the bytes it
+// already holds ([ModelDescriptor.Schema]) to a fields map without importing
+// the engine. The mutation/discovery half of the model
 // package — inference from sample documents, diff, merge, extend, validation,
 // unique-key derivation — deliberately stays in the engine: only the engine
 // may decide what a model's schema becomes, while every executor must agree

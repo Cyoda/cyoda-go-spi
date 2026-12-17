@@ -5,13 +5,8 @@ package spi
 //
 // It lives here, rather than in the engine's model package, for the same
 // reason DataType does (see datatype.go): the search leaf-comparison kernel
-// and [ConditionToFilter] both need it, and a storage plugin that
-// self-executes a search must be able to build one.
-//
-// The engine currently declares its own structurally identical
-// schema.FieldDescriptor. The intent is for that to become a type alias for
-// this one so there is a single definition, but until the engine change lands
-// the two are independent and must be kept in sync.
+// and [ConditionToFilter] both need it. The engine's schema.FieldDescriptor
+// is an alias of this type.
 type FieldDescriptor struct {
 	// Path is the leaf's key in the flattened field view, in the model
 	// tree's JSONPath convention: a "$." prefix, and array hops rendered as

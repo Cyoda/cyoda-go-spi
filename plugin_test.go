@@ -2,6 +2,7 @@ package spi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -162,6 +163,25 @@ func TestWithClock_RoundTrip(t *testing.T) {
 	}
 	if ApplyFactoryOptions(nil).Clock() != nil {
 		t.Fatal("Clock() without WithClock must be nil")
+	}
+}
+
+// nopRunner is an AsyncSearchRunner that is only compared, never run.
+type nopRunner struct{ id int }
+
+func (nopRunner) PrepareJob(context.Context, TenantID, ModelRef, json.RawMessage, json.RawMessage) (PreparedJob, error) {
+	return PreparedJob{}, nil
+}
+func (nopRunner) FailureReason(context.Context, string, error) string { return "" }
+
+func TestWithAsyncSearchRunner_RoundTrip(t *testing.T) {
+	r := nopRunner{id: 1}
+	got := ApplyFactoryOptions([]FactoryOption{WithAsyncSearchRunner(r)}).AsyncSearchRunner()
+	if got != AsyncSearchRunner(r) {
+		t.Fatalf("AsyncSearchRunner() = %v, want the supplied runner", got)
+	}
+	if ApplyFactoryOptions(nil).AsyncSearchRunner() != nil {
+		t.Fatal("AsyncSearchRunner() without WithAsyncSearchRunner must be nil")
 	}
 }
 

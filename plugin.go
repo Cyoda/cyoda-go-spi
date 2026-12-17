@@ -68,6 +68,7 @@ type FactoryOption func(*factoryConfig)
 type factoryConfig struct {
 	broadcaster ClusterBroadcaster
 	clock       Clock
+	runner      AsyncSearchRunner
 }
 
 // FactoryConfig is the read-only view plugins see after resolution.
@@ -105,6 +106,23 @@ func (c FactoryConfig) Clock() Clock {
 // Without the option a plugin's business clock is its physical clock.
 func WithClock(c Clock) FactoryOption {
 	return func(f *factoryConfig) { f.clock = c }
+}
+
+// AsyncSearchRunner returns the runner supplied via WithAsyncSearchRunner,
+// or nil if none was supplied.
+func (c FactoryConfig) AsyncSearchRunner() AsyncSearchRunner {
+	return c.inner.runner
+}
+
+// WithAsyncSearchRunner gives the plugin the engine's AsyncSearchRunner. A
+// plugin whose async search store is a SelfExecutingSearchStore prepares and
+// words every job through it; given none, that store refuses to create a
+// job. Other plugins ignore it.
+//
+// The engine supplies the runner before NewFactory and makes it ready before
+// it calls the factory's Start, so a runner can be called from Start on.
+func WithAsyncSearchRunner(r AsyncSearchRunner) FactoryOption {
+	return func(f *factoryConfig) { f.runner = r }
 }
 
 // ApplyFactoryOptions resolves the variadic options into a read-only

@@ -182,6 +182,36 @@ MAINTAINING.md.
   Breaking because the cases fail on an implementor that orders, compares or
   groups such values in a way of its own. Migration: use the kernel's rules,
   with the three functions under Added.
+- **A self-executing async search store prepares and words every job through
+  the engine's `AsyncSearchRunner`; the `SelfExecuting()` marker is replaced
+  by `UsesAsyncSearchRunner()`** (notified: cyoda/cyoda-go-cassandra#127). The
+  engine gives the factory an `AsyncSearchRunner` with the new option
+  `WithAsyncSearchRunner` (read with `FactoryConfig.AsyncSearchRunner`), as
+  it gives the clock, and makes it ready before it calls `Start`. Its
+  `PrepareJob(ctx, tenant, model, condition, searchOpts)` holds the job's
+  stored condition to the tenant's current model, translates and prepares it,
+  and returns a `PreparedJob` (the `Filter`, its `PreparedFilter` and the
+  `OrderBy` to order results by); `FailureReason(ctx, jobID, err)` returns the
+  reason to record. The store takes the filter and order only from
+  `PrepareJob`, re-checks every candidate row, orders by the specs
+  (`LessByOrder`, `MergeOrdered`), records every failure's reason only from
+  `FailureReason`, calls it for no cancelled job or revoked shard, serves the
+  reason of the failed shard with the lowest id, and, given no runner, refuses
+  `CreateJob`. A store that has not adopted this no longer satisfies
+  `SelfExecutingSearchStore`, and the engine runs its jobs itself.
+  `SearchJob.Condition` is opaque to every store, which returns it byte for
+  byte (new conformance case `AsyncSearch/CreateAndGet/ConditionVerbatim`: a
+  condition can hold a number beyond any database numeric type). New sentinels:
+  `ErrSearchCeilingExceeded` (a store's async time limit; it replaces the
+  engine's duck-typed `SearchCeilingExceeded() bool` marker) and
+  `ErrRecoveredPanic` (a store's recovered panic); `ErrSearchResultLimitExceeded`
+  also marks a self-executing job's result-count limit. The new suite
+  `spitest.SelfExecutingSearchConformance`, with a `SelfExecutingHarness`
+  and the `ShardFault` kinds it injects, checks these rules with a stub
+  runner. Migration: implement `UsesAsyncSearchRunner()` in place of
+  `SelfExecuting()`, call `PrepareJob` in each shard and `FailureReason` for
+  each failed shard, wrap the three sentinels, delete any condition parser,
+  evaluator or comparator of the store's own, and run the suite.
 
 ### Added
 

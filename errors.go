@@ -370,9 +370,9 @@ var ErrOperandTypeMismatch = errors.New("operand type mismatch")
 // "boolean"; for a range, the kind of each bound when they differ) and the
 // field's declared types. Operand is the operand as written, for the message,
 // already cut and quoted by the builder. Error does not rely on that: it
-// renders Operand and OperandKind bounded and escaped whoever built the value,
-// so it never echoes more than a bounded part of a caller-sized operand, nor
-// a raw control character.
+// renders Path, Operand and OperandKind bounded and escaped whoever built the
+// value, so it never echoes more than a bounded part of a caller-sized path or
+// operand, nor a raw control character.
 //
 // [ExpandLeaf] leaves Path empty, since it does not know the path; [Prepare]
 // fills it in.
@@ -384,16 +384,17 @@ type OperandTypeMismatchError struct {
 	Declared    []DataType
 }
 
-// maxRenderedOperandBytes bounds the operand and its kind as Error renders
-// them. It is above the longest text the builder produces (a range of two
-// cut strings, every byte escaped), so the builder's text is never cut again.
+// maxRenderedOperandBytes bounds the path, the operand and its kind as Error
+// renders them. It is above the longest operand text the builder produces (a
+// range of two cut strings, every byte escaped), so the builder's text is
+// never cut again, and a path up to it renders as it always did.
 const maxRenderedOperandBytes = 2048
 
 func (e *OperandTypeMismatchError) Error() string {
 	var b strings.Builder
 	b.WriteString(ErrOperandTypeMismatch.Error())
 	if e.Path != "" {
-		fmt.Fprintf(&b, ": path %q", e.Path)
+		fmt.Fprintf(&b, ": path %s", renderedPath(e.Path))
 	}
 	fmt.Fprintf(&b, ": op %q: the %s operand %s has no type among the declared types %v that the operator applies to",
 		e.Op, renderedOperand(e.OperandKind), renderedOperand(e.Operand), e.Declared)
@@ -413,6 +414,17 @@ func renderedOperand(s string) string {
 		return strconv.Quote(s[:maxEchoedOperandBytes]) + "...(truncated)"
 	}
 	return strconv.Quote(s)
+}
+
+// renderedPath is path as Error renders it: quoted, as %q quotes it, and
+// cut to maxEchoedOperandBytes when it is longer than maxRenderedOperandBytes.
+// A path Prepare filled in is a model field's path and renders as it always
+// did; a caller-sized one on a struct built by hand stays bounded.
+func renderedPath(path string) string {
+	if len(path) > maxRenderedOperandBytes {
+		return strconv.Quote(path[:maxEchoedOperandBytes]) + "...(truncated)"
+	}
+	return strconv.Quote(path)
 }
 
 // isPrintableText reports whether s is valid UTF-8 of printable runes only

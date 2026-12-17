@@ -3,7 +3,9 @@ package spi
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // ErrNotFound indicates the requested resource does not exist.
@@ -367,8 +369,10 @@ var ErrOperandTypeMismatch = errors.New("operand type mismatch")
 // leaf's path, operator, the operand's JSON kind ("number", "string",
 // "boolean"; for a range, the kind of each bound when they differ) and the
 // field's declared types. Operand is the operand as written, for the message,
-// already cut by truncateOperand: Error never echoes more than a bounded part
-// of a caller-sized operand.
+// already cut and quoted by the builder. Error does not rely on that: it
+// renders Operand and OperandKind bounded and escaped whoever built the value,
+// so it never echoes more than a bounded part of a caller-sized operand, nor
+// a raw control character.
 //
 // [ExpandLeaf] leaves Path empty, since it does not know the path; [Prepare]
 // fills it in.
@@ -380,6 +384,11 @@ type OperandTypeMismatchError struct {
 	Declared    []DataType
 }
 
+// maxRenderedOperandBytes bounds the operand and its kind as Error renders
+// them. It is above the longest text the builder produces (a range of two
+// cut strings, every byte escaped), so the builder's text is never cut again.
+const maxRenderedOperandBytes = 2048
+
 func (e *OperandTypeMismatchError) Error() string {
 	var b strings.Builder
 	b.WriteString(ErrOperandTypeMismatch.Error())
@@ -387,8 +396,37 @@ func (e *OperandTypeMismatchError) Error() string {
 		fmt.Fprintf(&b, ": path %q", e.Path)
 	}
 	fmt.Fprintf(&b, ": op %q: the %s operand %s has no type among the declared types %v that the operator applies to",
-		e.Op, e.OperandKind, e.Operand, e.Declared)
+		e.Op, renderedOperand(e.OperandKind), renderedOperand(e.Operand), e.Declared)
 	return b.String()
+}
+
+// renderedOperand is s as Error renders it. Text the builder produced is
+// rendered as it is: it fits maxRenderedOperandBytes, and every rune of it is
+// printable, since it quotes a string operand. Any other text, from a struct
+// built by hand, is cut to maxEchoedOperandBytes and quoted, so the message
+// stays bounded and carries no raw control character.
+func renderedOperand(s string) string {
+	if len(s) <= maxRenderedOperandBytes && isPrintableText(s) {
+		return s
+	}
+	if len(s) > maxEchoedOperandBytes {
+		return strconv.Quote(s[:maxEchoedOperandBytes]) + "...(truncated)"
+	}
+	return strconv.Quote(s)
+}
+
+// isPrintableText reports whether s is valid UTF-8 of printable runes only
+// (strconv.IsPrint), the runes strconv.Quote leaves unescaped.
+func isPrintableText(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if !strconv.IsPrint(r) {
+			return false
+		}
+	}
+	return true
 }
 
 func (e *OperandTypeMismatchError) Unwrap() error { return ErrOperandTypeMismatch }

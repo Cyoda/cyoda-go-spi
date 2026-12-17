@@ -204,13 +204,20 @@ MAINTAINING.md.
   condition can hold a number beyond any database numeric type). New sentinels:
   `ErrSearchCeilingExceeded` (a store's async time limit; it replaces the
   engine's duck-typed `SearchCeilingExceeded() bool` marker) and
-  `ErrRecoveredPanic` (a store's recovered panic); `ErrSearchResultLimitExceeded`
-  also marks a self-executing job's result-count limit. The new suite
-  `spitest.SelfExecutingSearchConformance`, with a `SelfExecutingHarness`
-  and the `ShardFault` kinds it injects, checks these rules with a stub
-  runner. Migration: implement `UsesAsyncSearchRunner()` in place of
-  `SelfExecuting()`, call `PrepareJob` in each shard and `FailureReason` for
-  each failed shard, wrap the three sentinels, delete any condition parser,
+  `ErrRecoveredPanic` (a store's recovered panic), and `ErrStorageUnavailable`
+  (a transient storage outage; it replaces the engine's duck-typed
+  `StorageUnavailable() bool` marker, which the engine no longer reads, so a
+  store's outage now matches only through `errors.Is`);
+  `ErrSearchResultLimitExceeded` also marks a self-executing job's
+  result-count limit. The new suite `spitest.SelfExecutingSearchConformance`,
+  with a `SelfExecutingHarness` and the `ShardFault` kinds it injects, checks
+  these rules with a stub runner, including that every row is re-checked
+  with the prepared filter and that the lowest failed shard's reason wins in
+  either order of failure. Migration: implement `UsesAsyncSearchRunner()` in
+  place of `SelfExecuting()`, call `PrepareJob` in each shard and
+  `FailureReason` for each failed shard, wrap the four sentinels (an error
+  type with a `StorageUnavailable()` method wraps `ErrStorageUnavailable` or
+  reports it from an `Is` method instead), delete any condition parser,
   evaluator or comparator of the store's own, and run the suite.
 
 ### Added

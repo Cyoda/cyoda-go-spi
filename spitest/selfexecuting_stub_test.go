@@ -23,11 +23,11 @@ func TestSelfExecutingSearchConformance_Stub(t *testing.T) {
 			f := newSelfExecStubFactory(spi.ApplyFactoryOptions(opts).AsyncSearchRunner())
 			return f, f.closeAndWait
 		},
-		Fault: func(f spi.StoreFactory, shard int, fault ShardFault) {
+		Fault: func(f spi.StoreFactory, shard int, fault ShardFault, after <-chan struct{}) {
 			s := f.(*selfExecStubFactory)
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			s.faults[shard] = fault
+			s.faults[shard] = selfExecStubFault{kind: fault, after: after}
 		},
 	})
 }
@@ -46,8 +46,14 @@ type selfExecStubFactory struct {
 	entities map[spi.TenantID][]*spi.Entity
 	models   map[spi.TenantID]map[spi.ModelRef]*spi.ModelDescriptor
 	jobs     map[string]*selfExecStubJob
-	faults   map[int]ShardFault
+	faults   map[int]selfExecStubFault
 	shards   sync.WaitGroup
+}
+
+// selfExecStubFault is a shard's fault and the channel it waits on first.
+type selfExecStubFault struct {
+	kind  ShardFault
+	after <-chan struct{}
 }
 
 type selfExecStubJob struct {
@@ -62,7 +68,7 @@ func newSelfExecStubFactory(r spi.AsyncSearchRunner) *selfExecStubFactory {
 		entities: map[spi.TenantID][]*spi.Entity{},
 		models:   map[spi.TenantID]map[spi.ModelRef]*spi.ModelDescriptor{},
 		jobs:     map[string]*selfExecStubJob{},
-		faults:   map[int]ShardFault{},
+		faults:   map[int]selfExecStubFault{},
 	}
 }
 
@@ -171,7 +177,7 @@ func (s *selfExecStubJobs) CreateJob(ctx context.Context, job *spi.SearchJob) er
 	j := &selfExecStubJob{job: *job, cancel: cancel}
 	j.job.Epoch = 1
 	s.f.jobs[job.ID] = j
-	faults := make(map[int]ShardFault, len(s.f.faults))
+	faults := make(map[int]selfExecStubFault, len(s.f.faults))
 	for k, v := range s.f.faults {
 		faults[k] = v
 	}
@@ -189,7 +195,7 @@ func (s *selfExecStubJobs) CreateJob(ctx context.Context, job *spi.SearchJob) er
 // run runs a job's shards and records its outcome: the merged results, or
 // the reason of the lowest failed shard, or nothing when the job was
 // cancelled.
-func (f *selfExecStubFactory) run(ctx context.Context, j *selfExecStubJob, faults map[int]ShardFault, rows []*spi.Entity) {
+func (f *selfExecStubFactory) run(ctx context.Context, j *selfExecStubJob, faults map[int]selfExecStubFault, rows []*spi.Entity) {
 	defer f.shards.Done()
 	type outcome struct {
 		ids    []*spi.Entity
@@ -240,7 +246,7 @@ func (f *selfExecStubFactory) run(ctx context.Context, j *selfExecStubJob, fault
 }
 
 // runShard scans the rows that hash to shard with the prepared filter.
-func (f *selfExecStubFactory) runShard(ctx context.Context, j *selfExecStubJob, shard int, fault ShardFault, rows []*spi.Entity) (out []*spi.Entity, order []spi.OrderSpec, err error) {
+func (f *selfExecStubFactory) runShard(ctx context.Context, j *selfExecStubJob, shard int, fault selfExecStubFault, rows []*spi.Entity) (out []*spi.Entity, order []spi.OrderSpec, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			err = fmt.Errorf("stub shard %d: %w", shard, spi.ErrRecoveredPanic)
@@ -250,13 +256,22 @@ func (f *selfExecStubFactory) runShard(ctx context.Context, j *selfExecStubJob, 
 	if err != nil {
 		return nil, nil, err
 	}
-	switch fault {
+	if fault.after != nil {
+		select {
+		case <-fault.after:
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+	}
+	switch fault.kind {
 	case ShardPanics:
 		panic("stub shard panic")
 	case ShardTimesOut:
 		return nil, nil, fmt.Errorf("stub shard %d ran too long: %w", shard, spi.ErrSearchCeilingExceeded)
 	case ShardExceedsResultLimit:
 		return nil, nil, fmt.Errorf("stub shard %d matched too many: %w", shard, spi.ErrSearchResultLimitExceeded)
+	case ShardStorageUnavailable:
+		return nil, nil, fmt.Errorf("stub shard %d storage down: %w", shard, spi.ErrStorageUnavailable)
 	case ShardWriteFails:
 		return nil, nil, errors.New("stub result write failed")
 	case ShardHolds:

@@ -37,6 +37,9 @@ const (
 	// ShardHolds: the shard, after PrepareJob, waits until its context ends,
 	// then ends as a cancelled or revoked shard does.
 	ShardHolds
+	// ShardStorageUnavailable: the shard's storage is unavailable, and it
+	// fails with an error wrapping spi.ErrStorageUnavailable.
+	ShardStorageUnavailable
 )
 
 // SelfExecutingHarness drives [SelfExecutingSearchConformance] against a store
@@ -54,8 +57,10 @@ type SelfExecutingHarness struct {
 	Shards int
 
 	// Fault makes the given shard of every job created on f from now on end
-	// by fault.
-	Fault func(f spi.StoreFactory, shard int, fault ShardFault)
+	// by fault. When after is not nil, the shard, after PrepareJob, first
+	// waits until after is closed (or its context ends), so the suite can
+	// order the failures of two shards.
+	Fault func(f spi.StoreFactory, shard int, fault ShardFault, after <-chan struct{})
 
 	// NewTenant returns a fresh tenant ID. Optional; defaults to a
 	// uuid-based generator.
@@ -75,11 +80,14 @@ type SelfExecutingHarness struct {
 //
 //   - the filter and the order come only from PrepareJob, which is given
 //     the job's tenant, model, condition and options;
+//   - every row is re-checked with the prepared filter, also a row the
+//     filter alone selects;
 //   - every failure records exactly the reason FailureReason returned for
-//     it: a refusal, a panic, a timeout, a result limit and a write error;
+//     it: a refusal, a panic, a timeout, a result limit, a storage outage
+//     and a write error;
 //   - a cancelled job ends CANCELLED and calls FailureReason for nothing;
 //   - the reason of a job with several failed shards is the one returned for
-//     the shard with the lowest id;
+//     the shard with the lowest id, whichever shard fails first;
 //   - with no runner, CreateJob refuses and persists nothing.
 func SelfExecutingSearchConformance(t *testing.T, h SelfExecutingHarness) {
 	t.Helper()
@@ -97,11 +105,15 @@ func SelfExecutingSearchConformance(t *testing.T, h SelfExecutingHarness) {
 	}
 
 	t.Run("FilterAndOrderFromPrepareJob", func(t *testing.T) { testSEFilterAndOrderFromPrepareJob(t, h) })
+	t.Run("RecheckWithPrepared", func(t *testing.T) { testSERecheckWithPrepared(t, h) })
 	t.Run("Failure/Refusal", func(t *testing.T) { testSERefusal(t, h) })
 	t.Run("Failure/Panic", func(t *testing.T) { testSEShardFault(t, h, ShardPanics, spi.ErrRecoveredPanic) })
 	t.Run("Failure/Timeout", func(t *testing.T) { testSEShardFault(t, h, ShardTimesOut, spi.ErrSearchCeilingExceeded) })
 	t.Run("Failure/ResultLimit", func(t *testing.T) {
 		testSEShardFault(t, h, ShardExceedsResultLimit, spi.ErrSearchResultLimitExceeded)
+	})
+	t.Run("Failure/StorageUnavailable", func(t *testing.T) {
+		testSEShardFault(t, h, ShardStorageUnavailable, spi.ErrStorageUnavailable)
 	})
 	t.Run("Failure/WriteError", func(t *testing.T) { testSEShardFault(t, h, ShardWriteFails, nil) })
 	t.Run("Failure/LowestShardReason", func(t *testing.T) { testSELowestShardReason(t, h) })
@@ -149,6 +161,11 @@ type stubRunner struct {
 	refuse error
 	token  string
 
+	// reasoned is closed by the first FailureReason call, before it
+	// returns.
+	reasoned     chan struct{}
+	reasonedOnce sync.Once
+
 	mu       sync.Mutex
 	prepares []stubPrepareCall
 	reasons  []stubReasonCall
@@ -168,7 +185,7 @@ type stubReasonCall struct {
 }
 
 func newStubRunner(t *testing.T) *stubRunner {
-	return &stubRunner{job: stubPreparedJob(t), token: uuid.NewString()}
+	return &stubRunner{job: stubPreparedJob(t), token: uuid.NewString(), reasoned: make(chan struct{})}
 }
 
 func (r *stubRunner) PrepareJob(_ context.Context, tenant spi.TenantID, model spi.ModelRef, condition, searchOpts json.RawMessage) (spi.PreparedJob, error) {
@@ -191,6 +208,7 @@ func (r *stubRunner) FailureReason(_ context.Context, jobID string, err error) s
 	defer r.mu.Unlock()
 	reason := fmt.Sprintf("stub reason %s/%d", r.token, len(r.reasons))
 	r.reasons = append(r.reasons, stubReasonCall{jobID: jobID, err: err, reason: reason})
+	r.reasonedOnce.Do(func() { close(r.reasoned) })
 	return reason
 }
 
@@ -334,6 +352,34 @@ func testSEFilterAndOrderFromPrepareJob(t *testing.T, h SelfExecutingHarness) {
 		"results are the rows the prepared filter matches, in the prepared order — not the stored condition's rows")
 }
 
+// testSERecheckWithPrepared gives a Filter wider than the prepared filter,
+// as a store's pushed-down query can be wider than the kernel: it also
+// selects the decoys. A store must keep only the rows the prepared filter
+// matches, so one that trusts the filter alone returns the decoys.
+func testSERecheckWithPrepared(t *testing.T, h SelfExecutingHarness) {
+	r := newStubRunner(t)
+	leaf := func(kind string) spi.Filter {
+		return spi.Filter{Op: spi.FilterEq, Path: "kind", Source: spi.SourceData, Value: kind, Declared: []spi.DataType{spi.String}}
+	}
+	r.job.Filter = spi.Filter{Op: spi.FilterOr, Children: []spi.Filter{leaf("match"), leaf("decoy")}}
+	f, _ := openWithRunner(t, h, r)
+	tenant := h.NewTenant()
+	ctx := tenantContext(tenant)
+	ids := seedSelfExec(t, f, ctx)
+
+	job := createSelfExecJob(t, h, f, ctx, tenant)
+	got := awaitTerminal(t, h, f, ctx, job.ID)
+	require.Equal(t, "SUCCESSFUL", got.Status, "job error: %s", got.Error)
+
+	as, err := f.AsyncSearchStore(ctx)
+	require.NoError(t, err)
+	results, total, err := as.GetResultIDs(ctx, job.ID, 0, 100)
+	require.NoError(t, err)
+	require.Equal(t, 3, total)
+	require.Equal(t, []string{ids[5], ids[4], ids[2]}, results,
+		"every row is re-checked with the prepared filter: a row the filter alone selects is not a result")
+}
+
 func testSERefusal(t *testing.T, h SelfExecutingHarness) {
 	refusal := errors.New("stub refusal")
 	r := newStubRunner(t)
@@ -355,7 +401,7 @@ func testSERefusal(t *testing.T, h SelfExecutingHarness) {
 func testSEShardFault(t *testing.T, h SelfExecutingHarness, fault ShardFault, want error) {
 	r := newStubRunner(t)
 	f, _ := openWithRunner(t, h, r)
-	h.Fault(f, 1, fault)
+	h.Fault(f, 1, fault, nil)
 	tenant := h.NewTenant()
 	ctx := tenantContext(tenant)
 	seedSelfExec(t, f, ctx)
@@ -366,23 +412,31 @@ func testSEShardFault(t *testing.T, h SelfExecutingHarness, fault ShardFault, wa
 	requireRecordedReason(t, got, r, 1, func(c stubReasonCall) bool { return want == nil || errors.Is(c.err, want) })
 }
 
-// testSELowestShardReason fails shards 0 and 1 with two different limits,
-// both ways round, and requires the reason returned for shard 0.
+// testSELowestShardReason fails shards 0 and 1 with two different limits, in
+// both orders: the later shard waits until the earlier one has called
+// FailureReason. Either way the reason is the one returned for shard 0, so a
+// store that keeps the first or the last failure fails one of the cases.
 func testSELowestShardReason(t *testing.T, h SelfExecutingHarness) {
 	cases := []struct {
-		name         string
-		first, other ShardFault
-		want         error
+		name          string
+		zero, one     ShardFault
+		zeroFailsLast bool
+		want          error
 	}{
-		{"ResultLimitOnShard0", ShardExceedsResultLimit, ShardTimesOut, spi.ErrSearchResultLimitExceeded},
-		{"TimeoutOnShard0", ShardTimesOut, ShardExceedsResultLimit, spi.ErrSearchCeilingExceeded},
+		{"Shard0FailsLast", ShardExceedsResultLimit, ShardTimesOut, true, spi.ErrSearchResultLimitExceeded},
+		{"Shard0FailsFirst", ShardTimesOut, ShardExceedsResultLimit, false, spi.ErrSearchCeilingExceeded},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newStubRunner(t)
 			f, _ := openWithRunner(t, h, r)
-			h.Fault(f, 0, tc.first)
-			h.Fault(f, 1, tc.other)
+			if tc.zeroFailsLast {
+				h.Fault(f, 0, tc.zero, r.reasoned)
+				h.Fault(f, 1, tc.one, nil)
+			} else {
+				h.Fault(f, 0, tc.zero, nil)
+				h.Fault(f, 1, tc.one, r.reasoned)
+			}
 			tenant := h.NewTenant()
 			ctx := tenantContext(tenant)
 			seedSelfExec(t, f, ctx)
@@ -400,7 +454,7 @@ func testSECancel(t *testing.T, h SelfExecutingHarness) {
 	r := newStubRunner(t)
 	f, closeF := openWithRunner(t, h, r)
 	for shard := range h.Shards {
-		h.Fault(f, shard, ShardHolds)
+		h.Fault(f, shard, ShardHolds, nil)
 	}
 	tenant := h.NewTenant()
 	ctx := tenantContext(tenant)

@@ -103,8 +103,9 @@ type SearchJob struct {
 //     for every failure: a refusal from PrepareJob, a panic the store recovers
 //     (wrapped in [ErrRecoveredPanic]), a time limit of its own (wrapped in
 //     [ErrSearchCeilingExceeded]), a result-count limit (wrapped in
-//     [ErrSearchResultLimitExceeded]), and any other error. No text of the
-//     store's own is recorded as a reason.
+//     [ErrSearchResultLimitExceeded]), a storage outage (wrapped in
+//     [ErrStorageUnavailable]), and any other error. No text of the store's
+//     own is recorded as a reason.
 //   - A cancelled job or a revoked shard is not a failure. When the job's or
 //     the shard's context has ended, end the shard on the cancel or revoke
 //     path and do not call FailureReason.
@@ -149,10 +150,12 @@ type AsyncSearchRunner interface {
 
 	// FailureReason returns the reason to record for a job that failed with
 	// err, and logs the failure once per call. The reason holds only the
-	// engine's text: an error the engine does not recognise, through the
-	// sentinels named in the [SelfExecutingSearchStore] obligation or an
-	// error of its own, is recorded as a server error with a ticket, and its
-	// text reaches the log only.
+	// engine's text. The engine recognises an error of its own, and a
+	// store's condition only through a sentinel: [ErrSearchCeilingExceeded]
+	// (the ceiling text), [ErrSearchResultLimitExceeded] (SEARCH_RESULT_LIMIT),
+	// [ErrStorageUnavailable] (STORAGE_UNAVAILABLE) and [ErrRecoveredPanic]
+	// (a server error with a ticket). Any other error is recorded as a server
+	// error with a ticket. A store's text reaches the log only.
 	FailureReason(ctx context.Context, jobID string, err error) string
 }
 

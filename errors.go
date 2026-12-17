@@ -181,6 +181,16 @@ var ErrSearchCeilingExceeded = errors.New("async search ceiling exceeded")
 // the panic's value and stack itself.
 var ErrRecoveredPanic = errors.New("recovered panic")
 
+// ErrStorageUnavailable is wrapped by a store's error for an operation that
+// failed because its storage was transiently unavailable (a connection it
+// could not get in time, a transaction the database reclaimed, a lock it
+// could not take in time), so the same request may succeed when tried again.
+// The engine answers it with a retryable 503 STORAGE_UNAVAILABLE, and an
+// async job's reason is that code; the error's own text reaches the log only.
+// An error matches it through errors.Is: wrap it, or give the store's error
+// type an Is method that reports it.
+var ErrStorageUnavailable = errors.New("storage unavailable")
+
 // ErrAggregationNotPushdownable signals that a GroupedAggregator
 // implementation cannot safely push down a specific request shape; the
 // caller (typically the service layer) should fall through to the

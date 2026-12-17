@@ -214,11 +214,11 @@ func TestErrTxAborted_IsAConflict(t *testing.T) {
 	}
 }
 
-// TestAsyncJobSentinels_Distinct: a self-executing store's three limits and
-// its recovered panic are told apart by the engine with errors.Is, each to its
-// own reason, so none may match another.
+// TestAsyncJobSentinels_Distinct: a self-executing store's limits, its
+// recovered panic and a storage outage are told apart by the engine with
+// errors.Is, each to its own reason, so none may match another.
 func TestAsyncJobSentinels_Distinct(t *testing.T) {
-	sentinels := []error{ErrSearchCeilingExceeded, ErrSearchResultLimitExceeded, ErrRecoveredPanic}
+	sentinels := []error{ErrSearchCeilingExceeded, ErrSearchResultLimitExceeded, ErrRecoveredPanic, ErrStorageUnavailable}
 	for i, a := range sentinels {
 		if a.Error() == "" {
 			t.Errorf("sentinel %d has no message", i)

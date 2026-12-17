@@ -62,6 +62,12 @@ type SelfExecutingHarness struct {
 	// order the failures of two shards.
 	Fault func(f spi.StoreFactory, shard int, fault ShardFault, after <-chan struct{})
 
+	// ShardOf returns the shard of f's jobs that reads the entity with the
+	// given id of the given tenant and model. The suite seeds rows on the
+	// shards it chooses, so the rows a job matches are spread across shards
+	// in a known way.
+	ShardOf func(f spi.StoreFactory, tenant spi.TenantID, model spi.ModelRef, entityID string) int
+
 	// Wait returns once every shard of every job created on f has returned
 	// and the store has recorded the job's outcome, without closing f. The
 	// suite calls it only when every job's shards are ending, so it does not
@@ -86,12 +92,14 @@ type SelfExecutingHarness struct {
 //
 //   - the filter and the order come only from PrepareJob, which is given
 //     the job's tenant, model, condition and options;
+//   - the results of several shards are merged in the prepared order;
 //   - every row is re-checked with the prepared filter, also a row the
 //     filter alone selects;
 //   - every failure records exactly the reason FailureReason returned for
 //     it: a refusal, a panic, a timeout, a result limit, a storage outage
 //     and a write error;
-//   - a cancelled job ends CANCELLED and calls FailureReason for nothing;
+//   - a cancelled job ends CANCELLED with no reason, also once its shards
+//     have returned, and calls FailureReason for nothing;
 //   - the reason of a job with several failed shards is the one returned for
 //     the shard with the lowest id, whichever shard fails first;
 //   - with no runner, CreateJob refuses and persists nothing.
@@ -100,6 +108,7 @@ func SelfExecutingSearchConformance(t *testing.T, h SelfExecutingHarness) {
 	mustBeSet(t, h.Open != nil, "SelfExecutingHarness.Open must be set")
 	mustBeSet(t, h.Fault != nil, "SelfExecutingHarness.Fault must be set")
 	mustBeSet(t, h.Wait != nil, "SelfExecutingHarness.Wait must be set")
+	mustBeSet(t, h.ShardOf != nil, "SelfExecutingHarness.ShardOf must be set")
 	mustBeSet(t, h.Shards >= 2, "SelfExecutingHarness.Shards must be at least 2")
 	if h.NewTenant == nil {
 		h.NewTenant = defaultNewTenant
@@ -141,11 +150,16 @@ var selfExecCondition = json.RawMessage(`{"type":"simple","jsonPath":"$.kind","o
 // orders by anything but the prepared specs returns the wrong order.
 var selfExecOpts = json.RawMessage(`{"limit":100}`)
 
-// selfExecSeed is the seeded entities' rank and kind, in seed order.
+// selfExecSeed is the seeded entities' rank, kind and shard, in seed order.
+// The results are ranks 5, 4, 2. Shard 0 holds 5 and 2 and shard 1 holds 4,
+// so the shards' results joined in either order (5, 2, 4 or 4, 5, 2) are out
+// of order: a store that concatenates its shards' results instead of merging
+// them fails on every run. A decoy lands on any shard (shard -1).
 var selfExecSeed = []struct {
-	rank int
-	kind string
-}{{1, "decoy"}, {2, "match"}, {3, "decoy"}, {4, "match"}, {5, "match"}, {6, "decoy"}}
+	rank  int
+	kind  string
+	shard int
+}{{1, "decoy", -1}, {2, "match", 0}, {3, "decoy", -1}, {4, "match", 1}, {5, "match", 0}, {6, "decoy", -1}}
 
 // stubPreparedJob is what the stub runner prepares: kind EQUALS "match",
 // ordered by rank, highest first.
@@ -242,9 +256,9 @@ func openWithRunner(t *testing.T, h SelfExecutingHarness, r spi.AsyncSearchRunne
 	return f, closeOnce
 }
 
-// seedSelfExec seeds selfExecSeed for the tenant of ctx and returns the
-// entity ids by rank.
-func seedSelfExec(t *testing.T, f spi.StoreFactory, ctx context.Context) map[int]string {
+// seedSelfExec seeds selfExecSeed for the given tenant, whose context ctx
+// is, and returns the entity ids by rank.
+func seedSelfExec(t *testing.T, h SelfExecutingHarness, f spi.StoreFactory, ctx context.Context, tenant spi.TenantID) map[int]string {
 	t.Helper()
 	EnsureLockedModel(t, f, ctx, selfExecModel)
 	ids := map[int]string{}
@@ -252,13 +266,29 @@ func seedSelfExec(t *testing.T, f spi.StoreFactory, ctx context.Context) map[int
 		es, err := f.EntityStore(txCtx)
 		require.NoError(t, err)
 		for _, s := range selfExecSeed {
-			id := newID()
+			id := selfExecIDOnShard(t, h, f, tenant, s.shard)
 			_, err := es.Save(txCtx, newEntity(t, selfExecModel.EntityName, id, map[string]any{"kind": s.kind, "rank": s.rank}))
 			require.NoError(t, err)
 			ids[s.rank] = id
 		}
 	})
 	return ids
+}
+
+// selfExecIDOnShard returns a new entity id that ShardOf places on shard, or
+// any new id when shard is -1.
+func selfExecIDOnShard(t *testing.T, h SelfExecutingHarness, f spi.StoreFactory, tenant spi.TenantID, shard int) string {
+	t.Helper()
+	if shard < 0 {
+		return newID()
+	}
+	for range 64 * h.Shards {
+		if id := newID(); h.ShardOf(f, tenant, selfExecModel, id) == shard {
+			return id
+		}
+	}
+	t.Fatalf("no new entity id landed on shard %d in %d tries", shard, 64*h.Shards)
+	return ""
 }
 
 // createSelfExecJob creates a job over selfExecModel and returns it.
@@ -341,7 +371,7 @@ func testSEFilterAndOrderFromPrepareJob(t *testing.T, h SelfExecutingHarness) {
 	f, _ := openWithRunner(t, h, r)
 	tenant := h.NewTenant()
 	ctx := tenantContext(tenant)
-	ids := seedSelfExec(t, f, ctx)
+	ids := seedSelfExec(t, h, f, ctx, tenant)
 
 	job := createSelfExecJob(t, h, f, ctx, tenant)
 	got := awaitTerminal(t, h, f, ctx, job.ID)
@@ -372,7 +402,7 @@ func testSERecheckWithPrepared(t *testing.T, h SelfExecutingHarness) {
 	f, _ := openWithRunner(t, h, r)
 	tenant := h.NewTenant()
 	ctx := tenantContext(tenant)
-	ids := seedSelfExec(t, f, ctx)
+	ids := seedSelfExec(t, h, f, ctx, tenant)
 
 	job := createSelfExecJob(t, h, f, ctx, tenant)
 	got := awaitTerminal(t, h, f, ctx, job.ID)
@@ -394,7 +424,7 @@ func testSERefusal(t *testing.T, h SelfExecutingHarness) {
 	f, _ := openWithRunner(t, h, r)
 	tenant := h.NewTenant()
 	ctx := tenantContext(tenant)
-	seedSelfExec(t, f, ctx)
+	seedSelfExec(t, h, f, ctx, tenant)
 
 	job := createSelfExecJob(t, h, f, ctx, tenant)
 	got := awaitTerminal(t, h, f, ctx, job.ID)
@@ -411,7 +441,7 @@ func testSEShardFault(t *testing.T, h SelfExecutingHarness, fault ShardFault, wa
 	h.Fault(f, 1, fault, nil)
 	tenant := h.NewTenant()
 	ctx := tenantContext(tenant)
-	seedSelfExec(t, f, ctx)
+	seedSelfExec(t, h, f, ctx, tenant)
 
 	job := createSelfExecJob(t, h, f, ctx, tenant)
 	got := awaitTerminal(t, h, f, ctx, job.ID)
@@ -446,7 +476,7 @@ func testSELowestShardReason(t *testing.T, h SelfExecutingHarness) {
 			}
 			tenant := h.NewTenant()
 			ctx := tenantContext(tenant)
-			seedSelfExec(t, f, ctx)
+			seedSelfExec(t, h, f, ctx, tenant)
 
 			job := createSelfExecJob(t, h, f, ctx, tenant)
 			got := awaitTerminal(t, h, f, ctx, job.ID)
@@ -467,7 +497,7 @@ func testSECancel(t *testing.T, h SelfExecutingHarness) {
 	}
 	tenant := h.NewTenant()
 	ctx := tenantContext(tenant)
-	seedSelfExec(t, f, ctx)
+	seedSelfExec(t, h, f, ctx, tenant)
 
 	job := createSelfExecJob(t, h, f, ctx, tenant)
 	deadline := time.Now().Add(h.JobTimeout)

@@ -30,6 +30,9 @@ func TestSelfExecutingSearchConformance_Stub(t *testing.T) {
 			s.faults[shard] = selfExecStubFault{kind: fault, after: after}
 		},
 		Wait: func(f spi.StoreFactory) { f.(*selfExecStubFactory).shards.Wait() },
+		ShardOf: func(_ spi.StoreFactory, _ spi.TenantID, _ spi.ModelRef, entityID string) int {
+			return selfExecStubShardOf(entityID)
+		},
 	})
 }
 
@@ -246,6 +249,13 @@ func (f *selfExecStubFactory) run(ctx context.Context, j *selfExecStubJob, fault
 	j.job.Status, j.job.ResultCount = "SUCCESSFUL", len(j.results)
 }
 
+// selfExecStubShardOf is the shard that reads the entity with id entityID.
+func selfExecStubShardOf(entityID string) int {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(entityID))
+	return int(h.Sum32() % selfExecStubShards)
+}
+
 // runShard scans the rows that hash to shard with the prepared filter.
 func (f *selfExecStubFactory) runShard(ctx context.Context, j *selfExecStubJob, shard int, fault selfExecStubFault, rows []*spi.Entity) (out []*spi.Entity, order []spi.OrderSpec, err error) {
 	defer func() {
@@ -280,9 +290,7 @@ func (f *selfExecStubFactory) runShard(ctx context.Context, j *selfExecStubJob, 
 		return nil, nil, ctx.Err()
 	}
 	for _, e := range rows {
-		h := fnv.New32a()
-		_, _ = h.Write([]byte(e.Meta.ID))
-		if int(h.Sum32()%selfExecStubShards) == shard && prepared.Prepared.Match(e.Data, e.Meta) {
+		if selfExecStubShardOf(e.Meta.ID) == shard && prepared.Prepared.Match(e.Data, e.Meta) {
 			out = append(out, e)
 		}
 	}

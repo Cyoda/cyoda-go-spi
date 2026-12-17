@@ -29,6 +29,7 @@ func TestSelfExecutingSearchConformance_Stub(t *testing.T) {
 			defer s.mu.Unlock()
 			s.faults[shard] = selfExecStubFault{kind: fault, after: after}
 		},
+		Wait: func(f spi.StoreFactory) { f.(*selfExecStubFactory).shards.Wait() },
 	})
 }
 

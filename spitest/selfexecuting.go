@@ -62,6 +62,12 @@ type SelfExecutingHarness struct {
 	// order the failures of two shards.
 	Fault func(f spi.StoreFactory, shard int, fault ShardFault, after <-chan struct{})
 
+	// Wait returns once every shard of every job created on f has returned
+	// and the store has recorded the job's outcome, without closing f. The
+	// suite calls it only when every job's shards are ending, so it does not
+	// wait on a shard that still runs.
+	Wait func(f spi.StoreFactory)
+
 	// NewTenant returns a fresh tenant ID. Optional; defaults to a
 	// uuid-based generator.
 	NewTenant func() spi.TenantID
@@ -93,6 +99,7 @@ func SelfExecutingSearchConformance(t *testing.T, h SelfExecutingHarness) {
 	t.Helper()
 	mustBeSet(t, h.Open != nil, "SelfExecutingHarness.Open must be set")
 	mustBeSet(t, h.Fault != nil, "SelfExecutingHarness.Fault must be set")
+	mustBeSet(t, h.Wait != nil, "SelfExecutingHarness.Wait must be set")
 	mustBeSet(t, h.Shards >= 2, "SelfExecutingHarness.Shards must be at least 2")
 	if h.NewTenant == nil {
 		h.NewTenant = defaultNewTenant
@@ -449,7 +456,9 @@ func testSELowestShardReason(t *testing.T, h SelfExecutingHarness) {
 }
 
 // testSECancel holds every shard, cancels the job, and requires it to end
-// CANCELLED with no FailureReason call, also once every shard has returned.
+// CANCELLED with no FailureReason call and no reason, also once every shard
+// has returned and the store has recorded the job's outcome: a store that
+// records a cancelled shard as a failure of its own fails it then.
 func testSECancel(t *testing.T, h SelfExecutingHarness) {
 	r := newStubRunner(t)
 	f, closeF := openWithRunner(t, h, r)
@@ -476,8 +485,13 @@ func testSECancel(t *testing.T, h SelfExecutingHarness) {
 	require.NoError(t, err)
 	require.Equal(t, "CANCELLED", got.Status)
 
-	closeF()
+	h.Wait(f)
+	got, err = as.GetJob(ctx, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "CANCELLED", got.Status, "a cancelled job stays CANCELLED once its shards have returned")
+	require.Empty(t, got.Error, "a cancelled job records no reason")
 	require.Empty(t, r.reasonCalls(), "a cancelled or revoked shard is not a failure: FailureReason is not called")
+	closeF()
 }
 
 func testSENoRunner(t *testing.T, h SelfExecutingHarness) {

@@ -7,9 +7,11 @@ import "math/big"
 // Cloud ParsedCondition (PolymorphicNumberConversions.kt).
 //
 //   - Value is the (possibly rounded / folded) operand for this type bucket.
-//     For int-family branches it is the folded integer as a scale-0 Decimal;
-//     for decimal-family branches it is the decimal operand, rounded only when
-//     the bucket requires it.
+//     For int-family branches it is a whole number with scale <= 0, not
+//     normalised to scale 0: 1e2000000000 keeps its scale of -2000000000. For
+//     decimal-family branches it is the decimal operand, rounded only when the
+//     bucket requires it. Render either with [Decimal.ExponentString], never by
+//     expanding it into digits.
 //   - When NotNull is true the branch is a bare existence test (Op is
 //     FilterNotNull) and Value is meaningless — the operand fell outside the
 //     type's magnitude range in a direction where "is present" is the correct
@@ -179,9 +181,8 @@ func produceDecimalInRange(t DataType, value Decimal, op FilterOp) (NumericSubCo
 		// BIG_DECIMAL bucket is magnitude-only with isPrecise ≡ true and no
 		// rounding (PolymorphicNumberConversions.kt:178-186): the scale≤18
 		// restriction is a Trino storage constraint, irrelevant to a search
-		// condition, so a high-scale-but-in-magnitude value that
-		// ParseStringOrNull(BIG_DECIMAL) would reject is still emitted here
-		// verbatim as a BIG_DECIMAL condition.
+		// condition, so a high-scale-but-in-magnitude value is still emitted
+		// here verbatim as a BIG_DECIMAL condition.
 		return NumericSubCondition{Type: BigDecimal, Value: value, Op: op}, true
 	case Double:
 		if isDoubleBucketPrecise(value) {

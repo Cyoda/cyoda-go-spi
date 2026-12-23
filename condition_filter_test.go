@@ -1,6 +1,7 @@
 package spi_test
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -332,8 +333,7 @@ func TestSimpleToFilter_StillRejectsMalformedSubscript(t *testing.T) {
 // subscript stopped erroring out of simpleToFilter, "$.tags[0]" started
 // reaching the fields-map lookup for the first time — and without folding the
 // lookup key to the wildcard form, it misses: Declared comes back empty, and
-// per the kernel's type-directed contract an empty declared set silently
-// annihilates a comparison leaf to a non-match for data that is present.
+// Prepare rejects a comparison leaf with an empty declared set.
 //
 // Filter.Path must still carry the caller's positional spelling — only the
 // lookup key folds.
@@ -797,52 +797,6 @@ func TestConditionToFilter_HyphenatedPath_Accepted(t *testing.T) {
 	}
 }
 
-// TestConditionToFilter_StampsTemporalMeta verifies that a lifecycle
-// condition against a known temporal meta field (creationDate) stamps
-// Filter.Coercion = CoerceTemporal so storage plugins compare it as
-// floored epoch-millis rather than lexicographically.
-func TestConditionToFilter_StampsTemporalMeta(t *testing.T) {
-	c := &predicate.LifecycleCondition{Field: "creationDate", OperatorType: "GREATER_THAN", Value: "2021-01-01T00:00:00Z"}
-	f, err := spi.ConditionToFilter(c, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f.Coercion != spi.CoerceTemporal {
-		t.Errorf("creationDate leaf Coercion = %v, want CoerceTemporal", f.Coercion)
-	}
-}
-
-// TestConditionToFilter_DataLeafStampsNone verifies that a data-field leaf
-// without a schema fields map stamps Filter.Coercion = CoerceNone (no
-// classification information available → default, non-temporal comparison).
-func TestConditionToFilter_DataLeafStampsNone(t *testing.T) {
-	c := &predicate.SimpleCondition{JsonPath: "$.name", OperatorType: "EQUALS", Value: "x"}
-	f, _ := spi.ConditionToFilter(c, nil) // no schema → CoerceNone
-	if f.Coercion != spi.CoerceNone {
-		t.Errorf("data leaf Coercion = %v, want CoerceNone", f.Coercion)
-	}
-}
-
-// TestConditionToFilter_DataLeafTemporalType_StampsTemporal verifies the other
-// half of dataCoercion: when the fields map DOES classify the data leaf as
-// temporal (ClassifyType → OrderTemporal), the leaf is stamped
-// CoerceTemporal. Without this the temporal-aware pushdown never lights up for
-// data fields and a date leaf is compared lexically against whatever mixed
-// subtype the document happens to store.
-func TestConditionToFilter_DataLeafTemporalType_StampsTemporal(t *testing.T) {
-	fields := map[string]spi.FieldDescriptor{
-		"$.due": {Path: "$.due", Types: []spi.DataType{spi.LocalDate}},
-	}
-	c := &predicate.SimpleCondition{JsonPath: "$.due", OperatorType: "GREATER_THAN", Value: "2021-01-01"}
-	f, err := spi.ConditionToFilter(c, fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f.Coercion != spi.CoerceTemporal {
-		t.Errorf("temporal data leaf Coercion = %v, want CoerceTemporal", f.Coercion)
-	}
-}
-
 // TestConditionToFilter_SimpleBetween_PopulatesValues verifies that a
 // BETWEEN SimpleCondition (data leaf) populates Filter.Values with the two
 // bounds. Every downstream BETWEEN consumer (the leaf kernel's range
@@ -872,8 +826,8 @@ func TestConditionToFilter_SimpleBetween_PopulatesValues(t *testing.T) {
 
 // TestConditionToFilter_LifecycleBetween_PopulatesValues verifies that a
 // BETWEEN LifecycleCondition on a temporal meta field (creationDate)
-// populates Filter.Values with the two bounds AND stamps CoerceTemporal, so
-// storage-plugin BETWEEN pushdown and spi.Prepare(f).Match can actually match.
+// populates Filter.Values with the two bounds, so storage-plugin BETWEEN
+// pushdown and spi.Prepare(f).Match can actually match.
 func TestConditionToFilter_LifecycleBetween_PopulatesValues(t *testing.T) {
 	c := &predicate.LifecycleCondition{
 		Field:        "creationDate",
@@ -889,9 +843,6 @@ func TestConditionToFilter_LifecycleBetween_PopulatesValues(t *testing.T) {
 	}
 	if f.Source != spi.SourceMeta {
 		t.Errorf("Source = %s, want meta", f.Source)
-	}
-	if f.Coercion != spi.CoerceTemporal {
-		t.Errorf("Coercion = %v, want CoerceTemporal", f.Coercion)
 	}
 	if len(f.Values) != 2 {
 		t.Fatalf("Values = %v, want 2-element slice", f.Values)
@@ -949,8 +900,8 @@ func TestConditionToFilter_NotContains_RoutesToKernelOp(t *testing.T) {
 
 // TestConditionToFilter_DataLeaf_StampsDeclaredFromFieldsMap verifies that a
 // data-field leaf stamps Filter.Declared from the model's fields map, keyed by
-// the SAME (unstripped) JsonPath that dataCoercion uses — not the "$."-
-// stripped Path stored on the Filter itself.
+// the unstripped JsonPath — not the "$."-stripped Path stored on the Filter
+// itself.
 func TestConditionToFilter_DataLeaf_StampsDeclaredFromFieldsMap(t *testing.T) {
 	fields := map[string]spi.FieldDescriptor{
 		"$.age": {Path: "$.age", Types: []spi.DataType{spi.Integer, spi.String}},
@@ -980,35 +931,81 @@ func TestConditionToFilter_DataLeaf_DeclaredNilWhenUnresolvable(t *testing.T) {
 	}
 }
 
-// TestConditionToFilter_LifecycleTemporalMeta_StampsDeclaredZonedDateTime
-// verifies that a lifecycle condition on a temporal meta field (creationDate)
-// stamps Filter.Declared = [ZonedDateTime] — the fixed declared type for
-// temporal meta leaves, mirroring the IsTemporalMetaField routing that also
-// drives Coercion.
-func TestConditionToFilter_LifecycleTemporalMeta_StampsDeclaredZonedDateTime(t *testing.T) {
-	c := &predicate.LifecycleCondition{Field: "creationDate", OperatorType: "GREATER_THAN", Value: "2021-01-01T00:00:00Z"}
-	f, err := spi.ConditionToFilter(c, nil)
-	if err != nil {
-		t.Fatal(err)
+// TestConditionToFilter_Lifecycle_StampsDeclared: a built-in field has one
+// fixed type, whatever the model declares.
+func TestConditionToFilter_Lifecycle_StampsDeclared(t *testing.T) {
+	want := map[string]spi.DataType{
+		"id":                      spi.UUIDType,
+		"transactionId":           spi.UUIDType,
+		"state":                   spi.String,
+		"transitionForLatestSave": spi.String,
+		"previousTransition":      spi.String,
+		"creationDate":            spi.ZonedDateTime,
+		"lastUpdateTime":          spi.ZonedDateTime,
 	}
-	want := []spi.DataType{spi.ZonedDateTime}
-	if !reflect.DeepEqual(f.Declared, want) {
-		t.Errorf("Declared = %v, want %v", f.Declared, want)
+	for _, field := range spi.MetaFieldNames() {
+		if _, ok := want[field]; !ok {
+			t.Errorf("the built-in field %s has no row here", field)
+		}
+	}
+	for field, typ := range want {
+		f, err := spi.ConditionToFilter(&predicate.LifecycleCondition{Field: field, OperatorType: "NOT_NULL"}, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", field, err)
+		}
+		if !reflect.DeepEqual(f.Declared, []spi.DataType{typ}) {
+			t.Errorf("%s: Declared = %v, want [%s]", field, f.Declared, typ)
+		}
 	}
 }
 
-// TestConditionToFilter_LifecycleStringMeta_StampsDeclaredString verifies
-// that a lifecycle condition on a non-temporal meta field (state) stamps
-// Filter.Declared = [String].
-func TestConditionToFilter_LifecycleStringMeta_StampsDeclaredString(t *testing.T) {
-	c := &predicate.LifecycleCondition{Field: "state", OperatorType: "EQUALS", Value: "ACTIVE"}
-	f, err := spi.ConditionToFilter(c, nil)
-	if err != nil {
-		t.Fatal(err)
+// TestLifecycle_TypedMetaFields: a condition on a built-in field is admitted
+// and matched by the field's type, as one on a data field is.
+func TestLifecycle_TypedMetaFields(t *testing.T) {
+	const id = "7d444840-9dc0-11d1-b245-5ffdce74fad2"
+	leaf := func(field, op string, value any) spi.Filter {
+		t.Helper()
+		f, err := spi.ConditionToFilter(&predicate.LifecycleCondition{Field: field, OperatorType: op, Value: value}, nil)
+		if err != nil {
+			t.Fatalf("ConditionToFilter: %v", err)
+		}
+		return f
 	}
-	want := []spi.DataType{spi.String}
-	if !reflect.DeepEqual(f.Declared, want) {
-		t.Errorf("Declared = %v, want %v", f.Declared, want)
+
+	for _, c := range []struct {
+		field, op string
+		value     any
+	}{
+		{"state", "EQUALS", json.Number("5")},
+		{"previousTransition", "EQUALS", true},
+		{"id", "STARTS_WITH", "ab"},
+		{"id", "EQUALS", "abc"},
+		{"id", "GREATER_THAN", id},
+		{"transactionId", "CONTAINS", "7d44"},
+		{"transactionId", "BETWEEN", []any{id, id}},
+		{"creationDate", "LESS_THAN", "2024"},
+		{"lastUpdateTime", "CONTAINS", "2024"},
+	} {
+		if _, err := spi.Prepare(leaf(c.field, c.op, c.value)); !errors.Is(err, spi.ErrOperandTypeMismatch) {
+			t.Errorf("%s %s %v: err = %v, want ErrOperandTypeMismatch", c.field, c.op, c.value, err)
+		}
+	}
+
+	meta := spi.EntityMeta{ID: id, TransactionID: id}
+	for _, field := range []string{"id", "transactionId"} {
+		for _, c := range []struct {
+			op, value string
+			want      bool
+		}{
+			{"EQUALS", id, true},
+			{"EQUALS", strings.ToUpper(id), true},
+			{"NOT_EQUAL", strings.ToUpper(id), false},
+			{"NOT_EQUAL", "550e8400-e29b-41d4-a716-446655440000", true},
+		} {
+			if got := mustPrepare(t, leaf(field, c.op, c.value)).Match(nil, meta); got != c.want {
+				t.Errorf("%s %s %s = %v, want %v", field, c.op, c.value, got, c.want)
+			}
+		}
 	}
 }
 
@@ -1066,31 +1063,17 @@ func TestConditionToFilter_Array_DeclaredNilWhenUnresolvable(t *testing.T) {
 	}
 }
 
-// TestConditionToFilter_NilFields_ComparisonLeavesAreUnevaluable pins the
-// hazard ConditionToFilter's doc comment warns about, and the reason this
-// translator lives in the SPI at all — updated for Task 2's fail-closed
-// Prepare.
+// TestConditionToFilter_NilFields_OperandLeavesAreUnevaluable pins what
+// ConditionToFilter's doc comment says of a nil fields map.
 //
-// The naive expectation — "no declared types means nothing matches" — used
-// to be WRONG in a dangerous way: the kernel only consults declared types
-// where it needs a type slot to compare in, so with fields == nil a
-// condition degraded in two different directions at once — comparison/
-// ordering leaves silently annihilated to a never-match, while string,
-// substring and presence leaves evaluated normally — and a mixed condition
-// returned wrong results whose direction depended on its boolean structure
-// (AND dropped rows that should match; OR admitted rows a failed comparison
-// should have excluded).
+// An operand has a type only on a field that declares one. A leaf with an
+// operand — a comparison, a range, a text or pattern operator — on a field
+// with no declared type is unevaluable (ErrUnevaluableLeaf wrapping
+// ErrOperandTypeMismatch), so Prepare rejects the whole request. Presence
+// leaves take no operand, never read the declared set, and evaluate normally.
 //
-// Prepare now closes the dangerous half of that: a comparison/ordering leaf
-// with no declared type to compare in is unevaluable (ErrUnevaluableLeaf),
-// not a silent never-match, so Prepare rejects the whole request instead of
-// answering wrong. Presence and string/pattern leaves still do not need a
-// declared type at all, so they are unaffected — that half was never the bug.
-//
-// This table is the executable statement of that contract. If a future
-// kernel change makes undeclared comparison leaves evaluable some other way,
-// these expectations move — deliberately, not by accident.
-func TestConditionToFilter_NilFields_ComparisonLeavesAreUnevaluable(t *testing.T) {
+// This table is the executable statement of that contract.
+func TestConditionToFilter_NilFields_OperandLeavesAreUnevaluable(t *testing.T) {
 	docs := map[string][]byte{
 		"present": []byte(`{"name":"Alice"}`),
 		"null":    []byte(`{"name":null}`),
@@ -1102,8 +1085,7 @@ func TestConditionToFilter_NilFields_ComparisonLeavesAreUnevaluable(t *testing.T
 		// value is the operand; for the range ops it is the two bounds.
 		value any
 		// unevaluableWithoutTypes records whether Prepare rejects the
-		// nil-declared leaf outright. True for leaves that need a type slot
-		// to compare in.
+		// nil-declared leaf outright: every leaf that takes an operand.
 		unevaluableWithoutTypes bool
 	}{
 		{"EQUALS", "Alice", true},
@@ -1114,19 +1096,17 @@ func TestConditionToFilter_NilFields_ComparisonLeavesAreUnevaluable(t *testing.T
 		{"LESS_OR_EQUAL", "z", true},
 		{"BETWEEN", []any{"A", "B"}, true},
 		{"BETWEEN_INCLUSIVE", []any{"A", "B"}, true},
+		{"CONTAINS", "lic", true},
+		{"STARTS_WITH", "Ali", true},
+		{"ENDS_WITH", "ice", true},
+		{"LIKE", "Al%", true},
+		{"MATCHES_PATTERN", "^Ali.*$", true},
 
 		// Presence leaves are decided from the stored value alone. They are
 		// NOT comparisons despite the null operand — ExpandLeaf returns on
 		// its kindUnary arm before declared is ever read.
 		{"IS_NULL", nil, false},
 		{"NOT_NULL", nil, false},
-
-		// String and pattern leaves never needed a declared type.
-		{"CONTAINS", "lic", false},
-		{"STARTS_WITH", "Ali", false},
-		{"ENDS_WITH", "ice", false},
-		{"LIKE", "Al%", false},
-		{"MATCHES_PATTERN", "^Ali.*$", false},
 	}
 
 	fields := map[string]spi.FieldDescriptor{
@@ -1156,8 +1136,8 @@ func TestConditionToFilter_NilFields_ComparisonLeavesAreUnevaluable(t *testing.T
 				if bareErr == nil {
 					t.Fatalf("Prepare(bare) succeeded for %s with no declared types, want ErrUnevaluableLeaf", tc.op)
 				}
-				if !errors.Is(bareErr, spi.ErrUnevaluableLeaf) {
-					t.Fatalf("Prepare(bare) error = %v, want it to wrap ErrUnevaluableLeaf", bareErr)
+				if !errors.Is(bareErr, spi.ErrUnevaluableLeaf) || !errors.Is(bareErr, spi.ErrOperandTypeMismatch) {
+					t.Fatalf("Prepare(bare) error = %v, want it to wrap ErrUnevaluableLeaf and ErrOperandTypeMismatch", bareErr)
 				}
 				return
 			}
@@ -1288,17 +1268,16 @@ func TestConditionToFilter_FieldsLookupUsesPrefixedKey(t *testing.T) {
 		}
 	})
 
-	// Coercion is looked up with the same key: a declared-temporal field whose
-	// lookup misses is stamped CoerceNone, so SQL planners compare it as text
-	// rather than as an instant.
-	t.Run("coercion", func(t *testing.T) {
+	// A date field resolves with the same key: a lookup that missed would
+	// leave the leaf with no declared type, and the kernel would refuse it.
+	t.Run("date field", func(t *testing.T) {
 		c := &predicate.SimpleCondition{JsonPath: "$.when", OperatorType: "GREATER_THAN", Value: "2020-01-01T00:00:00Z"}
 		f, err := spi.ConditionToFilter(c, fields)
 		if err != nil {
 			t.Fatalf("ConditionToFilter: %v", err)
 		}
-		if f.Coercion != spi.CoerceTemporal {
-			t.Errorf("Coercion = %v, want CoerceTemporal for %q", f.Coercion, "$.when")
+		if len(f.Declared) != 1 || f.Declared[0] != spi.ZonedDateTime {
+			t.Errorf("Declared = %v, want [ZONED_DATE_TIME] for %q", f.Declared, "$.when")
 		}
 	})
 
@@ -1312,9 +1291,6 @@ func TestConditionToFilter_FieldsLookupUsesPrefixedKey(t *testing.T) {
 		}
 		if f.Declared != nil {
 			t.Errorf("Declared = %v, want nil for an unknown path", f.Declared)
-		}
-		if f.Coercion != spi.CoerceNone {
-			t.Errorf("Coercion = %v, want CoerceNone for an unknown path", f.Coercion)
 		}
 	})
 }

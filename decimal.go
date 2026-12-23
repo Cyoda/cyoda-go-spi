@@ -532,6 +532,20 @@ func (d Decimal) Canonical() string {
 	return result
 }
 
+// ExponentString returns d as its coefficient without trailing zeros, followed
+// by "e" and the exponent unless that is 0: 120 is "12e1", -0.5 is "-5e-1",
+// zero is "0". Its length follows the coefficient and not the magnitude, where
+// [Decimal.Canonical] writes every digit. Round-trippable through
+// ParseDecimal.
+func (d Decimal) ExponentString() string {
+	d = d.StripTrailingZeros()
+	s := d.unscaled.String()
+	if d.scale == 0 {
+		return s
+	}
+	return s + "e" + strconv.FormatInt(-int64(d.scale), 10)
+}
+
 // MarshalJSON encodes the Decimal as a JSON number (not string) using
 // Canonical form.
 func (d Decimal) MarshalJSON() ([]byte, error) {

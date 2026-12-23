@@ -49,8 +49,7 @@ func TestPrepare_TemporalMeta(t *testing.T) {
 //
 // LESS_THAN excludes it (absent → non-match). Under the kernel's null/absent
 // uniformity, NOT_EQUAL against the same absent value is ALSO a non-match —
-// negatives are null-guarded, not vacuous-true (a deliberate divergence from
-// the old evalLeafFilter, which returned vacuous-true for the negatives).
+// negatives are null-guarded, not vacuous-true.
 func TestPrepare_TemporalMeta_ZeroTimeExcluded(t *testing.T) {
 	meta := EntityMeta{CreationDate: time.Time{}} // zero value: unset
 

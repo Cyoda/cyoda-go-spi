@@ -12,31 +12,34 @@ import (
 //
 // The helpers below are what the prepared evaluator (prepared_filter.go)
 // uses; the sqlite/postgres post-filter steps reach them transitively
-// through spi.Prepare/Match rather than calling them directly. The one
-// direct external sharer of OperandString is the consuming repo's
-// internal/match/operators.go. Drift between them would silently change
-// grouped-stats results across backends; TestSqliteEvaluateFilter_DelegatesToKernel
-// in cyoda-go pins the contract across the module boundary.
+// through spi.Prepare/Match rather than calling them directly.
 
 // metaGjsonResult bridges a SourceMeta value into a gjson.Result so the kernel
 // classifies it uniformly with data values. It reuses extractFilterMetaValue for
 // the canonical meta keyset, then JSON-encodes the value and parses it: a meta
-// string becomes a gjson String, a numeric meta a gjson Number, and a time.Time
-// an RFC3339 String the kernel's temporal branch parses (the domain stamps
-// Declared=[ZonedDateTime] for temporal meta leaves).
+// string becomes a gjson String, and a time.Time an RFC3339 String. The kernel
+// reads either by the field's declared type ([MetaField].Type).
 //
-// An absent meta path — or a present-but-unset zero time.Time — yields a
-// non-existent Result so the kernel treats it as absent/null (IS_NULL true;
-// every binary op, negatives included, a non-match). The zero-time exclusion
-// preserves the invariant that an unset creationDate/lastUpdateTime is "no
-// value", not a comparable ~year-1 instant.
+// An absent meta path, an empty string and an unset zero time.Time yield a
+// non-existent Result, so the kernel treats them as absent/null (IS_NULL true;
+// every binary op, negatives included, a non-match). transactionId is empty for
+// a write outside a transaction, and state and transitionForLatestSave may be
+// empty; id never is. None of these is text to compare, as an unset
+// creationDate or lastUpdateTime is not a comparable ~year-1 instant.
 func metaGjsonResult(path string, meta EntityMeta) (gjson.Result, bool) {
 	v, found := extractFilterMetaValue(path, meta)
 	if !found || v == nil {
 		return gjson.Result{}, false
 	}
-	if t, ok := v.(time.Time); ok && t.IsZero() {
-		return gjson.Result{}, false
+	switch x := v.(type) {
+	case string:
+		if x == "" {
+			return gjson.Result{}, false
+		}
+	case time.Time:
+		if x.IsZero() {
+			return gjson.Result{}, false
+		}
 	}
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -45,15 +48,14 @@ func metaGjsonResult(path string, meta EntityMeta) (gjson.Result, bool) {
 	return gjson.ParseBytes(b), true
 }
 
-// OperandString normalizes a filter operand to its Cloud .asText() string form,
-// the shape ExpandLeaf parses. A json.Number keeps its exact lexical form; a
-// nil operand becomes the empty string.
+// OperandString writes a text-operator operand — a fragment or a pattern —
+// as the text it is matched with: a string as itself, a json.Number in its
+// exact lexical form, a bool as "true" or "false", and a nil operand as the
+// empty string.
 //
-// The string form cannot tell a missing operand from an empty one, nor an
-// object from text that prints the same. Check the raw operand with
-// [ValidateOperand] before stringifying it, as [Prepare] does. The nil case
-// is reached by IS_NULL and NOT_NULL leaves, which take no operand and ignore
-// the result.
+// It is for text-operator fragments and patterns only. A comparison operand
+// keeps its JSON kind and is never stringified: [ExpandLeaf] takes it as it
+// is, and the string "7" and the number 7 are different operands.
 func OperandString(v any) string {
 	switch x := v.(type) {
 	case nil:
@@ -70,18 +72,6 @@ func OperandString(v any) string {
 	default:
 		return fmt.Sprint(x)
 	}
-}
-
-// valuesToStrings maps each range/list operand through OperandString.
-func valuesToStrings(vs []any) []string {
-	if len(vs) == 0 {
-		return nil
-	}
-	out := make([]string, len(vs))
-	for i, v := range vs {
-		out[i] = OperandString(v)
-	}
-	return out
 }
 
 // extractFilterMetaValue resolves a SourceMeta Filter path against meta. Its
@@ -106,35 +96,4 @@ func extractFilterMetaValue(path string, meta EntityMeta) (any, bool) {
 	default:
 		return nil, false
 	}
-}
-
-// isRecognizedMetaPath reports whether path is a member of the closed meta
-// vocabulary extractFilterMetaValue recognizes — checked by asking
-// extractFilterMetaValue itself whether it would find path at all, against a
-// zero-value EntityMeta. Its "found" return is decided purely by path
-// membership in the switch above, never by the receiver's field values (every
-// explicit case returns true regardless of whether that field happens to be
-// the type's zero value), so calling it with a placeholder EntityMeta is safe
-// and keeps this a single source of truth rather than a second, driftable
-// keyset. Used by prepareNode to reject a SourceMeta leaf whose Path is empty
-// or unrecognized (ErrUnevaluableLeaf) before Match ever resolves it to
-// silent not-found.
-func isRecognizedMetaPath(path string) bool {
-	_, found := extractFilterMetaValue(path, EntityMeta{})
-	return found
-}
-
-// timeToMicro converts a time.Time to microseconds since Unix epoch.
-//
-// The t.IsZero() guard is intentional: a zero time.Time is year 1
-// (0001-01-01 UTC), which UnixMicro() reports as a very large negative
-// number (~-62,135,596,800,000,000), not 0. Without the guard, ordering on
-// creationDate/lastUpdateTime of a zero-time entity would silently classify
-// it as "much earlier than any valid timestamp" rather than "unset/sentinel
-// zero".
-func timeToMicro(t time.Time) int64 {
-	if t.IsZero() {
-		return 0
-	}
-	return t.UnixMicro()
 }

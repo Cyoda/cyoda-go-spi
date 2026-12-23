@@ -78,6 +78,11 @@ func runSearcherSuite(t *testing.T, h Harness, tracker *skipTracker) {
 	runSubtest(t, h, tracker, "FilterNot", testSearcherFilterNot)
 	runSubtest(t, h, tracker, "Pattern/LikeGrammar", testPatternLikeGrammar)
 	runSubtest(t, h, tracker, "Pattern/MalformedLike", testPatternMalformedLike)
+	runSubtest(t, h, tracker, "Boundary", testSearcherBoundary(tracker))
+	runSubtest(t, h, tracker, "PrepareRefusesMismatchedOperands", testSearcherPrepareRefusesMismatchedOperands)
+	runSubtest(t, h, tracker, "MetaDatePrecision", testSearcherMetaDatePrecision)
+	runSubtest(t, h, tracker, "Ordered/DataDates", testOrderedDataDates(searchOrdered))
+	runSubtest(t, h, tracker, "Ordered/Metadata", testOrderedMetadata(searchOrdered))
 }
 
 // testSearcherTrackingReadYieldedOnly runs the shared read-set contract
@@ -360,7 +365,7 @@ func malformedPathFilter(source spi.FieldSource, path string) spi.Filter {
 // chosen deliberately: it is a presence test the kernel resolves without
 // consulting declared types (see ConditionToFilter's doc comment on the
 // kindUnary arm), so a failure here can only mean the PATH was refused — it
-// cannot be a type-coercion accident on some field whose declared type the
+// cannot be a refused operand on some field whose declared type the
 // conformance harness has no schema for.
 func wellFormedPathFilter(source spi.FieldSource, path string) spi.Filter {
 	return spi.Filter{Op: spi.FilterNotNull, Source: source, Path: path}

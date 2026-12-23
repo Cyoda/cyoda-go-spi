@@ -3,8 +3,8 @@ package spi
 // The merge gate for the prepare/execute split.
 //
 // frozenMatchFilter below is a verbatim copy of the pre-split evaluator —
-// MatchFilter, evalFilter, evalLeafFilter, EvalLeafString and evalLeafFast —
-// taken before any of them were deleted. It is a COPY on purpose: it must keep
+// the tree walk, the leaf evaluation and its fast path — taken before any of
+// it was deleted. It is a COPY on purpose: it must keep
 // answering the old way after the originals are gone, or the gate stops
 // guarding anything the moment the deletion lands.
 //
@@ -14,8 +14,8 @@ package spi
 // that would make the gate compare live code to itself.
 //
 // What is deliberately NOT frozen: ExpandLeaf and EvalLeaf, plus the shared
-// helpers (OperandString, valuesToStrings, metaGjsonResult, cmpResult,
-// ParseDecimal) below it in the call graph. Both the frozen side and Prepare
+// helpers (metaGjsonResult, cmpResult, ParseDecimal) below it in the call
+// graph. Both the frozen side and Prepare
 // call the same live copies of these — freezing them would mean freezing the
 // ~500-line kernel this change does not touch.
 //
@@ -28,19 +28,20 @@ package spi
 // Exception: frozenEvalLeafFast (single-declared-type String/UnboundDecimal,
 // the six comparable ops) bypasses ExpandLeaf/EvalLeaf entirely, so it does
 // NOT move automatically with a kernel change — it is a second, hand-rolled
-// reimplementation of the same "stored value's family has no candidate"
-// case, and it must be kept answering the SAME thing the kernel now does
-// (polarity for a genuine no-candidate, unconditional non-match for a value
-// the engine could not read) or this file stops proving the fast path and
-// the kernel ever agreed. It calls frozenIsNegativeOp, a second,
+// reimplementation of the same "stored value has no candidate" case, and it
+// must be kept answering the SAME thing the kernel now does (polarity for a
+// present value of another type, or one no declared type admits) or this
+// file stops proving the fast path and the kernel ever agreed. It calls frozenIsNegativeOp, a second,
 // independently-maintained copy of isNegativeOp's switch — not the live
 // isNegativeOp — so a bug in isNegativeOp itself cannot move both sides of
 // the gate together and hide behind a green run.
 
 import (
+	"encoding/json"
 	"errors"
 	"math/rand"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -80,7 +81,7 @@ func frozenEvalFilter(f Filter, data []byte, meta EntityMeta) bool {
 
 func frozenEvalLeafFilter(f Filter, data []byte, meta EntityMeta) bool {
 	stored := frozenStoredResult(f, data, meta)
-	matched, err := frozenEvalLeafString(f.Op, OperandString(f.Value), valuesToStrings(f.Values), f.Declared, stored)
+	matched, err := frozenEvalLeafOperand(f.Op, f.Value, f.Values, f.Declared, stored)
 	return matched && err == nil
 }
 
@@ -92,7 +93,7 @@ func frozenStoredResult(f Filter, data []byte, meta EntityMeta) gjson.Result {
 	return gjson.GetBytes(data, f.Path)
 }
 
-func frozenEvalLeafString(op FilterOp, operand string, values []string, declared []DataType, stored gjson.Result) (bool, error) {
+func frozenEvalLeafOperand(op FilterOp, operand any, values []any, declared []DataType, stored gjson.Result) (bool, error) {
 	if matched, handled := frozenEvalLeafFast(op, operand, declared, stored); handled {
 		return matched, nil
 	}
@@ -123,7 +124,7 @@ func frozenIsNegativeOp(op FilterOp) bool {
 	return false
 }
 
-func frozenEvalLeafFast(op FilterOp, operand string, declared []DataType, stored gjson.Result) (matched, handled bool) {
+func frozenEvalLeafFast(op FilterOp, operand any, declared []DataType, stored gjson.Result) (matched, handled bool) {
 	if len(declared) != 1 {
 		return false, false
 	}
@@ -136,20 +137,27 @@ func frozenEvalLeafFast(op FilterOp, operand string, declared []DataType, stored
 
 	switch declared[0] {
 	case String:
+		text, ok := operand.(string)
+		if !ok {
+			return false, false
+		}
 		if nullish {
 			return false, true
 		}
 		if stored.Type != gjson.String {
-			// No candidate for the stored value's own family (a genuine
-			// type-family mismatch, not a read failure) — same
+			// No candidate: a present value of another type — same
 			// unsatisfiable-comparison rule EvalLeaf/evalCompare applies:
 			// answer by operator polarity, not unconditionally false.
 			return frozenIsNegativeOp(op), true
 		}
-		return cmpResult(strings.Compare(stored.String(), operand), op), true
+		return cmpResult(strings.Compare(stored.String(), text), op), true
 
 	case UnboundDecimal:
-		opDec, err := ParseDecimal(operand)
+		number, ok := operand.(json.Number)
+		if !ok {
+			return false, false
+		}
+		opDec, err := ParseDecimal(number.String())
 		if err != nil {
 			return false, false
 		}
@@ -162,13 +170,9 @@ func frozenEvalLeafFast(op FilterOp, operand string, declared []DataType, stored
 		}
 		storedDec, err := ParseDecimal(stored.Raw)
 		if err != nil {
-			// The value could not be read (gjson already says it IS a
-			// Number) — NOT a no-candidate case. Fail closed for every
-			// operator, same as evalCompare's Number-arm ParseDecimal
-			// failure: a value the engine cannot read is a non-match, never
-			// a substituted answer a negative operator could flip to a
-			// match (correctness-over-availability.md).
-			return false, true
+			// A number no declared type admits is a present value of no
+			// type: it follows polarity, as in evalCompare.
+			return frozenIsNegativeOp(op), true
 		}
 		return cmpResult(storedDec.Cmp(opDec), op), true
 	}
@@ -211,10 +215,15 @@ var genDataPaths = []string{"name", "qty", "price", "flag", "uid", "when", "miss
 
 var genMetaPaths = []string{"state", "id", "creationDate", "lastUpdateTime", "transactionId", "transitionForLatestSave"}
 
-var genOperands = []string{
+// genOperands carry their JSON kind: a json.Number is a number, a bool a
+// boolean, and a string text — "30" and "true" are text, not a number or a
+// boolean.
+var genOperands = []any{
 	"Alice", "alice", "ALICE", "Bob", "", "A%", "A.*", "a.*e", "%ice",
-	"30", "30.0", "12.78", "-5", "0", "9223372036854775807", "1e3",
-	"true", "false",
+	json.Number("30"), json.Number("30.0"), json.Number("12.78"), json.Number("-5"), json.Number("0"),
+	json.Number("9223372036854775807"), json.Number("1e3"),
+	"30", "12.78",
+	true, false, "true",
 	"6ba7b810-9dad-11d1-80b4-00c04fd430c8",
 	"2024-01-01T00:00:00Z", "2024-06-01", "2024", "2024-01-01T00:00:00+02:00",
 	"não", "日本", "\\%literal",
@@ -231,6 +240,43 @@ var genDocs = []string{
 	`{"name":["Alice","Bob"],"qty":[1,2]}`,
 }
 
+// genOperandsOfType are operands that have the type on a field declaring it,
+// so that most generated leaves are admitted and compared. The numeric types
+// share one pool.
+var genOperandsOfType = map[DataType][]any{
+	String: {"Alice", "alice", "ALICE", "Bob", "", "A%", "A.*", "a.*e", "%ice", "30", "não", "日本", "\\%literal"},
+	Integer: {json.Number("30"), json.Number("30.0"), json.Number("12.78"), json.Number("-5"), json.Number("0"),
+		json.Number("9223372036854775807"), json.Number("1e3")},
+	Boolean:       {true, false},
+	UUIDType:      {"6ba7b810-9dad-11d1-80b4-00c04fd430c8"},
+	ZonedDateTime: {"2024-01-01T00:00:00Z", "2024-01-01T00:00:00+02:00", "2024-06-01T00:00:00Z"},
+	LocalDate:     {"2024-06-01", "2024-01-01"},
+}
+
+// genOperand picks an operand for a leaf: one in eight from every operand,
+// which the field may refuse, and the others of a type the field declares —
+// String for a text operator when the field declares it.
+func genOperand(r *rand.Rand, op FilterOp, declared []DataType) any {
+	if len(declared) == 0 || r.Intn(8) == 0 {
+		return genOperands[r.Intn(len(genOperands))]
+	}
+	t := declared[r.Intn(len(declared))]
+	if kind, _ := leafKindOf(op); kind == kindStringOp && slices.Contains(declared, String) {
+		t = String
+	}
+	if IsNumeric(t) {
+		t = Integer
+	}
+	pool := genOperandsOfType[t]
+	return pool[r.Intn(len(pool))]
+}
+
+// genDeclaredText are the entries of genDeclared that declare String, the
+// fields a text operator takes an operand on.
+var genDeclaredText = slices.DeleteFunc(slices.Clone(genDeclared), func(d []DataType) bool {
+	return !slices.Contains(d, String)
+})
+
 func genLeaf(r *rand.Rand) Filter {
 	if r.Intn(20) == 0 {
 		return Filter{} // zero-Op child: unevaluable to Prepare, always-false to frozen
@@ -244,6 +290,17 @@ func genLeaf(r *rand.Rand) Filter {
 		f.Path = genDataPaths[r.Intn(len(genDataPaths))]
 	}
 	f.Declared = genDeclared[r.Intn(len(genDeclared))]
+	if kind, _ := leafKindOf(f.Op); kind == kindStringOp && r.Intn(8) != 0 {
+		// A text operator mostly on a field that declares String, where its
+		// operand is admitted.
+		f.Declared = genDeclaredText[r.Intn(len(genDeclaredText))]
+	}
+	if f.Source == SourceMeta {
+		// A built-in field has its vocabulary type and no other: Prepare
+		// refuses any other Declared (TestPrepare_MetaLeafTypeIsTheVocabularys).
+		mf, _ := ResolveMetaField(f.Path)
+		f.Declared = []DataType{mf.Type}
+	}
 	if f.Op == FilterBetween || f.Op == FilterBetweenInclusive {
 		// Deliberately also emit the wrong arity sometimes: ExpandLeaf's arity
 		// error is a per-row non-match for frozen and an unevaluable leaf
@@ -252,16 +309,13 @@ func genLeaf(r *rand.Rand) Filter {
 		// documents.
 		switch r.Intn(4) {
 		case 0:
-			f.Values = []any{genOperands[r.Intn(len(genOperands))]}
+			f.Values = []any{genOperand(r, f.Op, f.Declared)}
 		default:
-			f.Values = []any{
-				genOperands[r.Intn(len(genOperands))],
-				genOperands[r.Intn(len(genOperands))],
-			}
+			f.Values = []any{genOperand(r, f.Op, f.Declared), genOperand(r, f.Op, f.Declared)}
 		}
 		return f
 	}
-	f.Value = genOperands[r.Intn(len(genOperands))]
+	f.Value = genOperand(r, f.Op, f.Declared)
 	return f
 }
 
@@ -338,7 +392,7 @@ func envIntFrom(min int, key string, def int) int {
 // because a leaf silently reported as false is exactly the leaf a future NOT
 // would invert into matches-everything, and because frozen's per-leaf
 // swallowing has its own documented bug (see
-// TestConditionToFilter_NilFields_ComparisonLeavesAreUnevaluable): an unevaluable
+// TestConditionToFilter_NilFields_OperandLeavesAreUnevaluable): an unevaluable
 // leaf under OR can make frozen answer true off a sibling, which Prepare's
 // hard rejection does not attempt to reproduce. So a Prepare error is not
 // compared against frozen's boolean at all — it is checked only for shape
@@ -373,10 +427,11 @@ func TestPrepare_EquivalentToFrozenMatchFilter(t *testing.T) {
 	}
 	// A gate that never actually compares anything passes vacuously, and
 	// compared == 0 only catches TOTAL collapse. The carve-out already skips
-	// a measured ~32% of the default-seed corpus (comparison/range ops with a
-	// nil declared set are common in genDeclared), so the floor sits
-	// comfortably above that observed rate while still catching a regression
-	// that walks Prepare's rejection rate toward 100%.
+	// a measured ~30% of the default-seed corpus (a leaf with an operand on
+	// the nil declared set, or one in eight operands drawn without regard to
+	// the declared types, is refused), so the floor sits comfortably below
+	// the observed compare rate while still catching a regression that walks
+	// Prepare's rejection rate toward 100%.
 	if floor := cases / 2; compared <= floor {
 		t.Fatalf("compared %d of %d cases (%.1f%%), want more than %d (50%%): the carve-out is swallowing too much of the corpus for this gate to mean anything",
 			compared, cases, 100*float64(compared)/float64(cases), floor)

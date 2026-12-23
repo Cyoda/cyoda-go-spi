@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strconv"
+	"strings"
 )
 
 // ValidateOperand reports whether value is an operand the leaf operator op
@@ -125,4 +127,96 @@ func operandShapeOf(v any) operandShape {
 		return shapeArray
 	}
 	return shapeOther
+}
+
+// The JSON kinds a scalar operand can have.
+const (
+	operandKindNumber  = "number"
+	operandKindString  = "string"
+	operandKindBoolean = "boolean"
+)
+
+// operandKindOf is the JSON kind of a scalar operand: a string is a string, a
+// bool a boolean, and a json.Number or any Go integer or float a number. It
+// is "" for a value outside the scalar set, which [ValidateOperand] refuses.
+func operandKindOf(v any) string {
+	switch v.(type) {
+	case string:
+		return operandKindString
+	case bool:
+		return operandKindBoolean
+	case json.Number,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64,
+		float32, float64:
+		return operandKindNumber
+	}
+	return ""
+}
+
+// operandDecimal reads a number operand exactly: a json.Number as written, a
+// Go integer by its value, and a Go float by the shortest decimal that reads
+// back as it. A number that is not a finite decimal — a json.Number that does
+// not spell one, a NaN or an infinity — is refused with an error wrapping
+// [ErrInvalidOperand].
+func operandDecimal(v any) (Decimal, error) {
+	var text string
+	switch x := v.(type) {
+	case json.Number:
+		text = x.String()
+	case int:
+		text = strconv.FormatInt(int64(x), 10)
+	case int8:
+		text = strconv.FormatInt(int64(x), 10)
+	case int16:
+		text = strconv.FormatInt(int64(x), 10)
+	case int32:
+		text = strconv.FormatInt(int64(x), 10)
+	case int64:
+		text = strconv.FormatInt(x, 10)
+	case uint:
+		text = strconv.FormatUint(uint64(x), 10)
+	case uint8:
+		text = strconv.FormatUint(uint64(x), 10)
+	case uint16:
+		text = strconv.FormatUint(uint64(x), 10)
+	case uint32:
+		text = strconv.FormatUint(uint64(x), 10)
+	case uint64:
+		text = strconv.FormatUint(x, 10)
+	case float32:
+		text = strconv.FormatFloat(float64(x), 'g', -1, 32)
+	case float64:
+		text = strconv.FormatFloat(x, 'g', -1, 64)
+	default:
+		return Decimal{}, fmt.Errorf("%w: %T is not a number", ErrInvalidOperand, v)
+	}
+	d, err := ParseDecimal(text)
+	if err != nil {
+		return Decimal{}, fmt.Errorf("%w: the number %s is not a finite decimal", ErrInvalidOperand, truncateOperand(text))
+	}
+	return d, nil
+}
+
+// operandText writes an operand for an error message, its JSON kind visible:
+// a string in quotes, a number and a boolean as written, a range pair in
+// brackets. A long string is cut by [truncateOperand] before it is quoted, so
+// the cost and the size of the message stay bounded.
+func operandText(v any) string {
+	switch x := v.(type) {
+	case string:
+		if len(x) > maxEchoedOperandBytes {
+			return strconv.Quote(x[:maxEchoedOperandBytes]) + "...(truncated)"
+		}
+		return strconv.Quote(x)
+	case []any:
+		parts := make([]string, len(x))
+		for i, b := range x {
+			parts[i] = operandText(b)
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	case json.Number:
+		return truncateOperand(x.String())
+	}
+	return truncateOperand(fmt.Sprint(v))
 }

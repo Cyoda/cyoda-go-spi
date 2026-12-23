@@ -14,7 +14,8 @@ import (
 //
 // A set holds date and time types only, in one canonical order (by type name)
 // without duplicates; [NewDateTypeSet] builds one. In JSON it is a list of
-// type names in that order, and a set with no type is [], never null.
+// type names in that order, and a set with no type is [], never null. The
+// names are those of claimTypeName, not DataType.String.
 type DateTypeSet []DataType
 
 // NewDateTypeSet returns the set of the date and time types among types,
@@ -27,7 +28,7 @@ func NewDateTypeSet(types ...DataType) DateTypeSet {
 			set = append(set, t)
 		}
 	}
-	slices.SortFunc(set, func(a, b DataType) int { return strings.Compare(a.String(), b.String()) })
+	slices.SortFunc(set, func(a, b DataType) int { return strings.Compare(claimTypeName[a], claimTypeName[b]) })
 	return set
 }
 
@@ -36,19 +37,20 @@ func NewDateTypeSet(types ...DataType) DateTypeSet {
 func (s DateTypeSet) MarshalJSON() ([]byte, error) {
 	names := make([]string, 0, len(s))
 	for _, t := range s {
-		if !isTemporalSubtype(t) {
+		name, ok := claimTypeName[t]
+		if !ok {
 			return nil, fmt.Errorf("date-type record holds %s, which is no date or time type", t)
 		}
-		names = append(names, t.String())
+		names = append(names, name)
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
 	return json.Marshal(names)
 }
 
-// UnmarshalJSON reads a list of type names. A name that is no type, a type
-// that is no date or time type, and anything but a list are refused. The set
-// read is in the canonical order and never nil.
+// UnmarshalJSON reads a list of type names as claimTypeName writes them. A
+// name that is no date or time type, null and anything but a list are
+// refused. The set read is in the canonical order and never nil.
 func (s *DateTypeSet) UnmarshalJSON(b []byte) error {
 	if string(b) == "null" {
 		return fmt.Errorf("date-type record is a list of type names, not null")
@@ -59,12 +61,9 @@ func (s *DateTypeSet) UnmarshalJSON(b []byte) error {
 	}
 	types := make([]DataType, 0, len(names))
 	for _, name := range names {
-		t, ok := ParseDataType(name)
+		t, ok := claimTypeOf[name]
 		if !ok {
-			return fmt.Errorf("date-type record names an unknown type %q", name)
-		}
-		if !isTemporalSubtype(t) {
-			return fmt.Errorf("date-type record names %s, which is no date or time type", name)
+			return fmt.Errorf("date-type record names %q, which is no date or time type", name)
 		}
 		types = append(types, t)
 	}
@@ -72,9 +71,10 @@ func (s *DateTypeSet) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// claimTypeName is the name of a date or time type in a claim token. The names
-// are written out here, not taken from DataType.String, because a stored
-// token must not change when a type is renamed.
+// claimTypeName is the name of a date or time type in both stored forms of a
+// unique key: a claim token and the key's date-type record (DateTypeSet in
+// JSON). The names are written out here, not taken from DataType.String, so
+// renaming a type changes neither a stored token nor a stored record.
 var claimTypeName = map[DataType]string{
 	Year:          "YEAR",
 	YearMonth:     "YEAR_MONTH",
@@ -83,3 +83,12 @@ var claimTypeName = map[DataType]string{
 	LocalDateTime: "LOCAL_DATE_TIME",
 	ZonedDateTime: "ZONED_DATE_TIME",
 }
+
+// claimTypeOf is the inverse of claimTypeName.
+var claimTypeOf = func() map[string]DataType {
+	m := make(map[string]DataType, len(claimTypeName))
+	for t, name := range claimTypeName {
+		m[name] = t
+	}
+	return m
+}()

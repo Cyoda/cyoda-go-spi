@@ -393,7 +393,8 @@ func dateKeyFixture(t *testing.T, h Harness, model string, record spi.DateTypeSe
 }
 
 // On a key field recorded ZONED_DATE_TIME, a second spelling of a held
-// instant is a duplicate: the write is refused and stores nothing.
+// instant is a duplicate: the write is refused and stores nothing, and the
+// holder keeps its value and its claim.
 func testUniqueDateSpellingsCollide(t *testing.T, h Harness) {
 	const model = "m-unique-zoned"
 	f := dateKeyFixture(t, h, model, spi.NewDateTypeSet(spi.ZonedDateTime))
@@ -404,6 +405,14 @@ func testUniqueDateSpellingsCollide(t *testing.T, h Harness) {
 	require.ErrorIs(t, f.saveNonTx(t, model, b, map[string]any{"d": "2024-01-01T01:00:00+01:00"}), spi.ErrUniqueViolation,
 		"another spelling of a held instant is the same value")
 	f.requireAbsent(t, b, "a refused save stores nothing")
+
+	got, err := f.store(t).Get(f.ctx, a)
+	require.NoError(t, err, "the holder is still stored")
+	require.Equal(t, "2024-01-01T00:00:00Z", entityDataString(t, got, "d"), "the holder is unchanged")
+	c := newID()
+	require.ErrorIs(t, f.saveNonTx(t, model, c, map[string]any{"d": "2023-12-31T19:00:00-05:00"}), spi.ErrUniqueViolation,
+		"the holder still holds the instant after the refused save")
+	f.requireAbsent(t, c, "a refused save stores nothing")
 }
 
 // On a key field that records no date type, a date string is text: two

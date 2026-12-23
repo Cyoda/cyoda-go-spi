@@ -70,3 +70,26 @@ func TestNewDateTypeSet_KeepsDateTypesOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestDateTypeSet_JSONNames pins the stored name of every date and time type.
+// A stored record must read back whatever DataType.String says.
+func TestDateTypeSet_JSONNames(t *testing.T) {
+	names := map[DataType]string{
+		Year:          "YEAR",
+		YearMonth:     "YEAR_MONTH",
+		LocalDate:     "LOCAL_DATE",
+		LocalTime:     "LOCAL_TIME",
+		LocalDateTime: "LOCAL_DATE_TIME",
+		ZonedDateTime: "ZONED_DATE_TIME",
+	}
+	for typ, name := range names {
+		got, err := json.Marshal(NewDateTypeSet(typ))
+		if err != nil || string(got) != `["`+name+`"]` {
+			t.Errorf("%s: marshal got %s, %v; want [%q]", name, got, err, name)
+		}
+		var back DateTypeSet
+		if err := json.Unmarshal([]byte(`["`+name+`"]`), &back); err != nil || len(back) != 1 || back[0] != typ {
+			t.Errorf("%s: unmarshal got %#v, %v", name, back, err)
+		}
+	}
+}

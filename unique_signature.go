@@ -171,10 +171,11 @@ func walkPath(field string, root map[string]any) (any, bool, error) {
 }
 
 // ClaimToken returns the token of one JSON scalar — a string, a bool or a
-// json.Number, as a decoder with UseNumber gives it — on a key field whose
-// record is dates (see the signature grammar above). An object or an array is
-// non-scalar and a number beyond the bounds of maxCoeffDigits and maxNumExp
-// has no token: both are refused with an error wrapping ErrPartialUniqueKey.
+// json.Number, as a decoder with UseNumber gives it — under the key field's
+// date-type record dates (see the signature grammar above). An object or an
+// array is non-scalar and a number beyond the bounds of maxCoeffDigits and
+// maxNumExp has no token: both are refused with an error wrapping
+// ErrPartialUniqueKey.
 // A record holding a type that is no date or time type is refused as an
 // internal error.
 func ClaimToken(v any, dates DateTypeSet) (string, error) {
@@ -200,9 +201,9 @@ func ClaimToken(v any, dates DateTypeSet) (string, error) {
 	}
 }
 
-// stringToken is the token of a string on a field whose record is dates, a
-// record of date and time types only: a date of a recorded type by its value,
-// any other string as text.
+// stringToken is the token of s under the field's date-type record dates,
+// which ClaimToken has checked holds date and time types only: a date of a
+// recorded type is encoded by its value, any other string as text.
 func stringToken(s string, dates DateTypeSet) string {
 	if len(dates) > 0 {
 		declared := append(slices.Clip([]DataType(dates)), String)

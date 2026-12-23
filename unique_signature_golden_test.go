@@ -79,6 +79,18 @@ func TestClaimTokens_Golden(t *testing.T) {
 			add(none, v)
 		}
 	}
+	// A date under a record of one other type is text: a string has one date
+	// or time type, and is not read as another.
+	for _, d := range dates {
+		for _, other := range dates {
+			if other.typ == d.typ {
+				continue
+			}
+			for _, v := range d.values {
+				add(spi.NewDateTypeSet(other.typ), v)
+			}
+		}
+	}
 	got := strings.Join(lines, "\n") + "\n"
 
 	if *updateGolden {

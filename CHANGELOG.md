@@ -245,7 +245,10 @@ MAINTAINING.md.
   a number or a date finds its holder. It declines a UUID operand, a token
   holding U+0000, and a number no claim can hold; the search then answers as
   it would without the keys. The lookup is an access path only: the filter is
-  still applied to every row, at the current state only. The conformance
+  still applied to every row. The claims cover the current committed state
+  only; inside a transaction they miss its own writes and, at a snapshot older
+  than the claims, the snapshot's holder of a value a later commit moved, so a
+  store uses them there only if it covers both. The conformance
   group `UniqueSearch` holds Search to the kernel on keyed models, inside a
   transaction too, on every backend.
 - **`PlanPushdown`: one split of a filter for storage plugins.** It returns

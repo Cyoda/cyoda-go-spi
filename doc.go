@@ -147,7 +147,15 @@
 // A search whose EQUALS leaves cover a whole key may find its rows through
 // that key's claims: the engine passes the model's keys in
 // SearchOptions.UniqueKeys, and [PlanKeyLookup] gives the key and the claim
-// signatures to look up. Every entity the filter matches holds one of them, so
-// the lookup is only an access path; the filter is still applied to every row
-// it finds.
+// signatures to look up. The claims hold the current committed state: there
+// every entity the filter matches holds one of them, so the lookup is only an
+// access path, and the filter is still applied to every row it finds. They do
+// not cover any other state. At a point in time a store does not use them.
+// Inside a transaction they miss two kinds of match: the transaction's own
+// writes, which claim nothing until it commits, and, when the transaction
+// reads at a snapshot older than the claims, the snapshot's holder of a value
+// that a later commit moved to another entity. A store uses them inside a
+// transaction only if it reads the claims at the transaction's snapshot and
+// adds the entities the transaction wrote; otherwise it does not use them
+// there.
 package spi

@@ -39,9 +39,11 @@ type SearchOptions struct {
 	// model holds them; nil when the caller gives none. A store may find the
 	// candidate rows of a search through the claims of one of them
 	// ([PlanKeyLookup]) and still applies the filter to every row it finds,
-	// so the result is the same with or without them. Claims are held by the
-	// current holders, so a search at a PointInTime does not use them, and
-	// inside a transaction they do not hold the transaction's own writes.
+	// so the result is the same with or without them. The claims cover the
+	// current committed state only: a search at a PointInTime does not use
+	// them, and inside a transaction they miss the transaction's own writes
+	// and, at a snapshot older than the claims, the snapshot's holder of a
+	// value a later commit moved. See "Unique keys" in the package doc.
 	UniqueKeys []UniqueKey
 }
 

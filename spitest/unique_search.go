@@ -20,7 +20,9 @@ import (
 //
 // The cases inside a transaction state what any search there returns, whether
 // or not the store uses the claims: the transaction's own holder of a value is
-// found, and an entity it moved off the value or deleted is not.
+// found, an entity it moved off the value or deleted is not, and when another
+// write moves a value after the transaction's snapshot, the snapshot's holder
+// is found and not the new one.
 
 const uniqueSearchModel = "m-unique-search"
 
@@ -41,6 +43,7 @@ func runUniqueSearchSuite(t *testing.T, h Harness, tracker *skipTracker) {
 	runSubtest(t, h, tracker, "InTx/OwnHolder", testUniqueSearchInTxOwnHolder)
 	runSubtest(t, h, tracker, "InTx/MovedOff", testUniqueSearchInTxMovedOff)
 	runSubtest(t, h, tracker, "InTx/Deleted", testUniqueSearchInTxDeleted)
+	runSubtest(t, h, tracker, "InTx/MovedAfterSnapshot", testUniqueSearchInTxMovedAfterSnapshot)
 }
 
 // keySearch is a fresh tenant with uniqueSearchModel, LOCKED, keyed by keys.
@@ -293,5 +296,33 @@ func testUniqueSearchInTxDeleted(t *testing.T, h Harness) {
 	k.inTx(t, func(txCtx spiCtx, es spi.EntityStore) {
 		require.NoError(t, es.Delete(txCtx, a))
 		k.requireSearch(t, txCtx, dataEq("code", "D", spi.String))
+	})
+}
+
+// Inside a transaction whose snapshot shows A holding a value, a commit that
+// moves the value from A to B after the snapshot is not seen: the search finds
+// A, the snapshot's holder, and not B. The transaction's snapshot is its view
+// as of Begin; a store may take it lazily, so the transaction reads first.
+func testUniqueSearchInTxMovedAfterSnapshot(t *testing.T, h Harness) {
+	k := newKeySearch(t, h, oneFieldKey("code"))
+	a := k.save(t, "", codeOf("X"))
+	b := k.save(t, "", codeOf("Z"))
+	k.inTx(t, func(txCtx spiCtx, es spi.EntityStore) {
+		_, err := es.Get(txCtx, a) // pins the snapshot: A holds X
+		require.NoError(t, err)
+
+		withTx(t, h, k.ctx, func(otherCtx spiCtx) {
+			other, err := h.Factory.EntityStore(otherCtx)
+			require.NoError(t, err)
+			_, err = other.Save(otherCtx, newEntity(t, uniqueSearchModel, a, codeOf("Y")))
+			require.NoError(t, err)
+			_, err = other.Save(otherCtx, newEntity(t, uniqueSearchModel, b, codeOf("X")))
+			require.NoError(t, err)
+		})
+		h.AdvanceClock(time.Millisecond)
+		k.requireSearch(t, k.ctx, dataEq("code", "X", spi.String), b)
+
+		k.requireSearch(t, txCtx, dataEq("code", "X", spi.String), a)
+		k.requireSearch(t, txCtx, dataEq("code", "Z", spi.String), b)
 	})
 }

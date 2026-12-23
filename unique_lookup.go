@@ -51,9 +51,12 @@ const lookupExpMargin = maxCoeffDigits
 // keys that can be used, the first in keys is.
 //
 // The lookup changes only how rows are found: a backend still applies f to
-// them. Claims are held by the current holders, so it answers for the current
-// state only, never at a point in time. Inside a transaction the claims do not
-// hold the transaction's own writes, which a backend has to add.
+// them. The claims are a superset of the EQUALS matches only in the current
+// committed state, never at a point in time. Inside a transaction they miss the
+// transaction's own writes and, when the transaction reads at a snapshot older
+// than the claims, the snapshot's holder of a value a later commit moved; a
+// backend uses the lookup there only if it covers both (see "Unique keys" in
+// the package doc).
 func PlanKeyLookup(f Filter, keys []UniqueKey) (KeyLookup, bool) {
 	if len(keys) == 0 {
 		return KeyLookup{}, false

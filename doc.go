@@ -132,4 +132,15 @@
 //     the plan is exact: everything was pushed and every pushed leaf is
 //     exact ([Pushdown].Residual is nil). Only then may a plugin skip the
 //     re-check, push a row limit or aggregate in its own dialect.
+//
+// # Unique keys
+//
+// A store enforces the unique keys of its stored model ([UniqueKey]) and
+// computes the claims of an entity with [ComputeClaims], never by its own
+// reading of the document. A claim compares values as an EQUALS condition
+// does, so a date or time is claimed by its value: each key records, in
+// UniqueKey.DateTypes, the date and time types of each of its fields, and
+// [ClaimToken] types a string by that record alone, with no schema. A store
+// keeps the record with the key and returns it unchanged; a key without one
+// cannot be claimed.
 package spi

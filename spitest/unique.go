@@ -22,6 +22,9 @@ import (
 //     ErrUniqueViolation; a partial composite key fails it with
 //     ErrPartialUniqueKey. A write outside a transaction does the same
 //     checks on its own.
+//   - A key compares values as an EQUALS condition does: a string that is a
+//     date of a type the key records for its field is compared by value, so
+//     two spellings of one instant collide; any other string is text.
 
 const (
 	uniqueModel        = "m-unique"
@@ -38,10 +41,12 @@ func runUniqueSuite(t *testing.T, h Harness, tracker *skipTracker) {
 	runSubtest(t, h, tracker, "PartialKeyAtCommit", testUniquePartialKeyAtCommit)
 	runSubtest(t, h, tracker, "SavepointRollbackRestoresClaim", testUniqueSavepointRollbackRestoresClaim)
 	runSubtest(t, h, tracker, "KeylessModelCommitsNoClaims", testUniqueKeylessModelCommitsNoClaims)
+	runSubtest(t, h, tracker, "DateSpellingsCollide", testUniqueDateSpellingsCollide)
+	runSubtest(t, h, tracker, "TextDatesDistinct", testUniqueTextDatesDistinct)
 }
 
 // codeKey is the single-field unique key over $.code the cases declare.
-var codeKey = spi.UniqueKey{ID: "code", Fields: []string{"$.code"}}
+var codeKey = spi.UniqueKey{ID: "code", Fields: []string{"$.code"}, DateTypes: []spi.DateTypeSet{{}}}
 
 // uniqueFixture is a fresh tenant with the case's models.
 type uniqueFixture struct {
@@ -294,7 +299,7 @@ func testUniquePartialKeyAtCommit(t *testing.T, h Harness) {
 	f := &uniqueFixture{h: h, ctx: tenantContext(h.NewTenant())}
 	const model = "m-unique-composite"
 	EnsureLockedModel(t, h.Factory, f.ctx, uniqueRef(model),
-		spi.UniqueKey{ID: "ab", Fields: []string{"$.a", "$.b"}})
+		spi.UniqueKey{ID: "ab", Fields: []string{"$.a", "$.b"}, DateTypes: []spi.DateTypeSet{{}, {}}})
 
 	t.Log("the only save is partial")
 	e1 := newID()
@@ -375,5 +380,38 @@ func testUniqueKeylessModelCommitsNoClaims(t *testing.T, h Harness) {
 	require.NoError(t, f.saveNonTx(t, uniqueKeylessModel, newID(), codeOf("x")),
 		"a save outside a transaction into a keyless model claims nothing")
 	f.requireClaimed(t, "x", "the keyed model's holder is unaffected by the keyless model")
+}
 
+// dateKeyFixture is a fresh tenant with model, LOCKED, keyed on $.d with
+// record as the field's date-type record.
+func dateKeyFixture(t *testing.T, h Harness, model string, record spi.DateTypeSet) *uniqueFixture {
+	t.Helper()
+	f := &uniqueFixture{h: h, ctx: tenantContext(h.NewTenant())}
+	EnsureLockedModel(t, h.Factory, f.ctx, uniqueRef(model),
+		spi.UniqueKey{ID: "d", Fields: []string{"$.d"}, DateTypes: []spi.DateTypeSet{record}})
+	return f
+}
+
+// On a key field recorded ZONED_DATE_TIME, a second spelling of a held
+// instant is a duplicate: the write is refused and stores nothing.
+func testUniqueDateSpellingsCollide(t *testing.T, h Harness) {
+	const model = "m-unique-zoned"
+	f := dateKeyFixture(t, h, model, spi.NewDateTypeSet(spi.ZonedDateTime))
+	a := newID()
+	require.NoError(t, f.saveNonTx(t, model, a, map[string]any{"d": "2024-01-01T00:00:00Z"}))
+
+	b := newID()
+	require.ErrorIs(t, f.saveNonTx(t, model, b, map[string]any{"d": "2024-01-01T01:00:00+01:00"}), spi.ErrUniqueViolation,
+		"another spelling of a held instant is the same value")
+	f.requireAbsent(t, b, "a refused save stores nothing")
+}
+
+// On a key field that records no date type, a date string is text: two
+// spellings of one instant are two values and both save.
+func testUniqueTextDatesDistinct(t *testing.T, h Harness) {
+	const model = "m-unique-text-dates"
+	f := dateKeyFixture(t, h, model, spi.NewDateTypeSet())
+	require.NoError(t, f.saveNonTx(t, model, newID(), map[string]any{"d": "2024-01-01T00:00:00Z"}))
+	require.NoError(t, f.saveNonTx(t, model, newID(), map[string]any{"d": "2024-01-01T01:00:00+01:00"}),
+		"on a field that records no date type the two spellings are two texts")
 }

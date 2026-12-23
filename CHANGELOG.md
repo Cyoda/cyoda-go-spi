@@ -14,6 +14,20 @@ MAINTAINING.md.
 
 ### Breaking
 
+- **Unique keys compare dates by value; `UniqueKey.DateTypes` is required.**
+  A claim token follows the value's type, as an EQUALS condition does: a
+  string that is a date or time of a type the key records for its field is
+  `t:{TYPE}:{seconds}.{nanoseconds}` (seconds of `TemporalValue.At` since
+  1970 rounded toward −∞, nanoseconds nine digits), so two spellings of one
+  instant claim the same value. Every other string is text, `s{len}:{v}`, and
+  numbers and booleans are unchanged. `UniqueKey.DateTypes` (one
+  `DateTypeSet` per field, `[]` for a field with none) is the record, and
+  `ComputeClaims` refuses a key without one as an internal error. A store
+  that persists `UniqueKey` keeps the field: `DateTypeSet` marshals as a list
+  of type names and refuses any other name. New: `DateTypeSet`,
+  `NewDateTypeSet`, `ClaimToken`. The new conformance subtests
+  `Unique/DateSpellingsCollide` and `Unique/TextDatesDistinct` cover it.
+
 - **`ExpandLeaf` takes the operand with its JSON kind; operands that fit no
   declared type are refused with `ErrOperandTypeMismatch`; `FilterCoercion`
   removed** (notified: cyoda/cyoda-go-cassandra#126). An operand has a type on

@@ -72,7 +72,8 @@ func TestNewDateTypeSet_KeepsDateTypesOnly(t *testing.T) {
 }
 
 // TestDateTypeSet_JSONNames pins the stored name of every date and time type.
-// A stored record must read back whatever DataType.String says.
+// The names are the SPI's own literals and do not follow DataType.String, so
+// renaming a DataType changes no stored record.
 func TestDateTypeSet_JSONNames(t *testing.T) {
 	names := map[DataType]string{
 		Year:          "YEAR",

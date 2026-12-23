@@ -34,6 +34,15 @@ type SearchOptions struct {
 	// it never had a reason to conflict with. IterateOptions.TrackingRead
 	// carries the identical rule, per yielded row.
 	TrackingRead bool
+
+	// UniqueKeys are the unique keys of the model searched, as its stored
+	// model holds them; nil when the caller gives none. A store may find the
+	// candidate rows of a search through the claims of one of them
+	// ([PlanKeyLookup]) and still applies the filter to every row it finds,
+	// so the result is the same with or without them. Claims are held by the
+	// current holders, so a search at a PointInTime does not use them, and
+	// inside a transaction they do not hold the transaction's own writes.
+	UniqueKeys []UniqueKey
 }
 
 // OrderKind selects the canonical comparison applied to a sort key. For data

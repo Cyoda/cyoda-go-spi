@@ -236,6 +236,18 @@ MAINTAINING.md.
 
 ### Added
 
+- **`PlanKeyLookup` and `SearchOptions.UniqueKeys`: a search may find its
+  rows through a unique key's claims.** The engine passes the model's keys in
+  `SearchOptions.UniqueKeys`. When a filter's EQUALS leaves (one leaf, or the
+  direct children of an AND) cover every field of a key, `PlanKeyLookup`
+  returns the key and the claim signatures a matching entity holds, computed
+  with `ClaimToken` under the key's date-type record, so another spelling of
+  a number or a date finds its holder. It declines a UUID operand, a token
+  holding U+0000, and a number no claim can hold; the search then answers as
+  it would without the keys. The lookup is an access path only: the filter is
+  still applied to every row, at the current state only. The conformance
+  group `UniqueSearch` holds Search to the kernel on keyed models, inside a
+  transaction too, on every backend.
 - **`PlanPushdown`: one split of a filter for storage plugins.** It returns
   the tree to render in the plugin's query language and the filter to
   re-check, from the plugin's classification of each leaf (`LeafResidual`,

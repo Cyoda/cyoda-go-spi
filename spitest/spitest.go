@@ -221,6 +221,7 @@ func StoreFactoryConformance(t *testing.T, h Harness) {
 	t.Run("GroupedAggregator", func(t *testing.T) { runGroupedAggregatorSuite(t, h, tracker) })
 	t.Run("Coordination", func(t *testing.T) { runCoordinationSuite(t, h, tracker) })
 	t.Run("Unique", func(t *testing.T) { runUniqueSuite(t, h, tracker) })
+	t.Run("UniqueSearch", func(t *testing.T) { runUniqueSearchSuite(t, h, tracker) })
 }
 
 func defaultNewTenant() spi.TenantID {

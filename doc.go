@@ -143,4 +143,11 @@
 // [ClaimToken] types a string by that record alone, with no schema. A store
 // keeps the record with the key and returns it unchanged; a key without one
 // cannot be claimed.
+//
+// A search whose EQUALS leaves cover a whole key may find its rows through
+// that key's claims: the engine passes the model's keys in
+// SearchOptions.UniqueKeys, and [PlanKeyLookup] gives the key and the claim
+// signatures to look up. Every entity the filter matches holds one of them, so
+// the lookup is only an access path; the filter is still applied to every row
+// it finds.
 package spi

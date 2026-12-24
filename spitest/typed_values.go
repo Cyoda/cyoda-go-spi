@@ -166,7 +166,8 @@ func iterateOrdered(t *testing.T, ctx context.Context, store spi.EntityStore, mo
 
 // testOrderedDataDates sorts a field of dates by each date and time type, and
 // by String, under which no value is a date: dates of the type chronologically
-// at full precision, then every other value by its text, then the absent.
+// at full precision, then every other value grouped by its JSON kind
+// ([spi.LessByOrder]), then the absent.
 func testOrderedDataDates(read orderedReader) func(*testing.T, Harness) {
 	return func(t *testing.T, h Harness) {
 		m := seedMixedStore(t, h)

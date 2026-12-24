@@ -53,18 +53,19 @@ type SearchOptions struct {
 // OrderKind selects the canonical comparison applied to a sort key. For data
 // paths and non-id meta fields, every backend (memory, sqlite, postgres,
 // commercial) applies the same comparison for a given Kind (byte-order text,
-// IEEE-754 numeric, bool false<true, chronological instant), so ordering on
-// those fields matches across backends. It does NOT apply to entity-ID
+// a number's NumberSortValue, bool false<true, chronological instant, and the
+// values of another kind after, as [LessByOrder] states), so ordering on those
+// fields matches across backends. It does NOT apply to entity-ID
 // ordering: see OrderSpec for the Path="id" case, where Kind is ignored and
 // the comparator is the engine's own canonical ID order instead. The zero
 // value is OrderText (byte-order string comparison).
 type OrderKind int
 
 const (
-	OrderText     OrderKind = iota // byte order: BINARY / COLLATE "C" / bytes.Compare
-	OrderNumeric                   // a number's NumberSortValue; numbers first (data paths: see OrderSpec)
-	OrderBool                      // false < true
-	OrderTemporal                  // chronological, at full precision (data paths: see OrderSpec.Type)
+	OrderText     OrderKind = iota // strings in byte order: BINARY / COLLATE "C" / bytes.Compare
+	OrderNumeric                   // numbers by their NumberSortValue
+	OrderBool                      // booleans, false < true
+	OrderTemporal                  // dates of one type, chronological at full precision (see OrderSpec.Type)
 )
 
 // OrderSpec is one sort key. Path is a scalar leaf: a dotted data path
@@ -80,18 +81,14 @@ const (
 //
 // Under OrderTemporal on a data path, Type is the one date or time type the
 // field declares, and the caller has to set it: a stored string is read as
-// that type ([ParseTemporalSubtype]) and orders by its [TemporalValue.At]. A
-// present value that is not of that type sorts after every value that is, and
-// before absent ones, in both directions; such values order by their text.
-// With no date or time type in Type, that is every value. A field that
-// declares several string-kind types has no single chronological order: it
-// sorts with Kind OrderText. Type is not read for any other Kind, nor for a
-// meta path.
+// that type ([ParseTemporalSubtype]) and orders by its [TemporalValue.At].
+// With no date or time type in Type, no string is. A field that declares
+// several string-kind types has no single chronological order: it sorts with
+// Kind OrderText. Type is not read for any other Kind, nor for a meta path.
 //
-// Under OrderNumeric on a data path a stored number orders by its
-// [NumberSortValue]. A present value that is no number sorts after every
-// number, and before absent ones, in both directions; such values order by
-// their text.
+// On a data path, a present value that is not of the Kind's own kind sorts
+// after every value that is, and before absent ones, in both directions,
+// grouped by its JSON kind ([LessByOrder]).
 type OrderSpec struct {
 	Path   string
 	Source FieldSource

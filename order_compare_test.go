@@ -205,12 +205,13 @@ func TestOrderTemporal_DataField(t *testing.T) {
 			},
 		},
 		{
-			name: "values of another type sort after the dates", typ: spi.LocalDate,
+			// The number before the strings, which order by their bytes.
+			name: "values of another type sort after the dates, by kind", typ: spi.LocalDate,
 			asc: []*spi.Entity{
 				ent("i", `{"v":"0001-01-01"}`), // the zero time.Time is a date like any other
 				ent("h", `{"v":"2024-01-01"}`),
-				ent("g", `{"v":"2023"}`),
 				ent("f", `{"v":5}`),
+				ent("g", `{"v":"2023"}`),
 				ent("e", `{"v":"abc"}`),
 				ent("a", `{}`),
 				ent("b", `{"v":null}`),
@@ -218,8 +219,8 @@ func TestOrderTemporal_DataField(t *testing.T) {
 			desc: []*spi.Entity{
 				ent("h", `{"v":"2024-01-01"}`),
 				ent("i", `{"v":"0001-01-01"}`),
-				ent("e", `{"v":"abc"}`),
 				ent("f", `{"v":5}`),
+				ent("e", `{"v":"abc"}`),
 				ent("g", `{"v":"2023"}`),
 				ent("a", `{}`),
 				ent("b", `{"v":null}`),
@@ -237,9 +238,9 @@ func TestOrderTemporal_DataField(t *testing.T) {
 }
 
 // TestOrderTemporal_DataFieldWithoutType: a data path under OrderTemporal whose
-// spec names no date or time type has nothing to read its dates with, so it
-// orders by the stored text: 01:00+02:00 is the earlier instant and the later
-// text.
+// spec names no date or time type has nothing to read its dates with, so every
+// string is of another kind and orders by its bytes: 01:00+02:00 is the
+// earlier instant and the later text.
 func TestOrderTemporal_DataFieldWithoutType(t *testing.T) {
 	first, second := ent("b", `{"v":"2024-01-01T00:00:00Z"}`), ent("a", `{"v":"2024-01-01T01:00:00+02:00"}`)
 	spec := spi.OrderSpec{Path: "v", Source: spi.SourceData, Kind: spi.OrderTemporal}

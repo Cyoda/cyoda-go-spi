@@ -27,47 +27,66 @@ func TestSortSoundness_Stub(t *testing.T) {
 	SortSoundness(t, SortHarness{Factory: newSortStub(nil), Ctx: tenantContext(defaultNewTenant()), InTx: true})
 }
 
-// A store that sorts numbers by gjson's reading of them, and values that are no
-// number as gjson reads them (a string by Go's float grammar, else 0), is
-// caught, under the numeric class only.
-func TestSortSoundness_FindsAWrongNumericOrder(t *testing.T) {
+// A store that reads every present value with gjson's own conversion, as a
+// number under a numeric sort (a string by Go's float grammar, a boolean as 0
+// or 1) or as a boolean under a boolean sort (the string "true" as true), is
+// caught under that class only: the values of another kind come after the
+// class's own, grouped by kind.
+func TestSortSoundness_FindsAWrongOrder(t *testing.T) {
 	t.Parallel()
-	gjsonFloat := func(a, b *spi.Entity, order []spi.OrderSpec) int {
-		if order[0].Kind != spi.OrderNumeric {
+	for _, tc := range []struct {
+		kind  spi.OrderKind
+		class string
+		key   func(gjson.Result) float64
+	}{
+		{spi.OrderNumeric, "numeric", gjson.Result.Float},
+		{spi.OrderBool, "boolean", func(r gjson.Result) float64 {
+			if r.Bool() {
+				return 1
+			}
 			return 0
-		}
-		x, y := gjson.GetBytes(a.Data, order[0].Path), gjson.GetBytes(b.Data, order[0].Path)
-		if !x.Exists() || x.Type == gjson.Null || !y.Exists() || y.Type == gjson.Null {
-			return 0 // the kernel's rule for absent values
-		}
-		fx, fy := x.Float(), y.Float()
-		if order[0].Desc {
-			fx, fy = fy, fx
-		}
-		switch {
-		case fx < fy:
-			return -1
-		case fx > fy:
-			return 1
-		}
-		return 0
-	}
-	h := SortHarness{Factory: newSortStub(gjsonFloat), Ctx: tenantContext(defaultNewTenant())}
-	model := spi.ModelRef{EntityName: "sort-wrong", ModelVersion: "1"}
-	EnsureLockedModel(t, h.Factory, h.Ctx, model)
-	store, err := h.Factory.EntityStore(h.Ctx)
-	require.NoError(t, err)
-	// The long literals, which cost each comparison a read of 100,000 digits,
-	// are not needed to tell the two orders apart.
-	values := slices.DeleteFunc(sortValues(), func(v string) bool { return len(v) > 2000 })
-	for _, v := range values {
-		saveSortValue(t, h.Ctx, store, model, uuid.NewString(), v)
-	}
+		}},
+	} {
+		t.Run(tc.class, func(t *testing.T) {
+			t.Parallel()
+			gjsonOrder := func(a, b *spi.Entity, order []spi.OrderSpec) int {
+				if order[0].Kind != tc.kind {
+					return 0
+				}
+				x, y := gjson.GetBytes(a.Data, order[0].Path), gjson.GetBytes(b.Data, order[0].Path)
+				if !x.Exists() || x.Type == gjson.Null || !y.Exists() || y.Type == gjson.Null {
+					return 0 // the kernel's rule for absent values
+				}
+				fx, fy := tc.key(x), tc.key(y)
+				if order[0].Desc {
+					fx, fy = fy, fx
+				}
+				switch {
+				case fx < fy:
+					return -1
+				case fx > fy:
+					return 1
+				}
+				return 0
+			}
+			h := SortHarness{Factory: newSortStub(gjsonOrder), Ctx: tenantContext(defaultNewTenant())}
+			model := spi.ModelRef{EntityName: "sort-wrong", ModelVersion: "1"}
+			EnsureLockedModel(t, h.Factory, h.Ctx, model)
+			store, err := h.Factory.EntityStore(h.Ctx)
+			require.NoError(t, err)
+			// The long literals, which cost each comparison a read of 100,000
+			// digits, are not needed to tell the two orders apart.
+			values := slices.DeleteFunc(sortValues(), func(v string) bool { return len(v) > 2000 })
+			for _, v := range values {
+				saveSortValue(t, h.Ctx, store, model, uuid.NewString(), v)
+			}
 
-	problems := sortProblems(t, h.Ctx, store, model, len(values))
-	require.NotEmpty(t, problems, "a numeric order by gjson's reading is not found")
-	for _, p := range problems {
-		require.Contains(t, p, "by numeric", "only the numeric order is wrong: %s", p)
+			problems := sortProblems(t, h.Ctx, store, model, len(values))
+			require.NotEmpty(t, problems, "a %s order by gjson's reading is not found", tc.class)
+			for _, p := range problems {
+				require.Contains(t, p, "by "+tc.class, "only the %s order is wrong: %s", tc.class, p)
+			}
+		})
 	}
 }
 
@@ -87,7 +106,7 @@ func TestSortProblem(t *testing.T) {
 }
 
 // The corpus reaches every class: numbers at each threshold of their sort
-// value, values that are no number, and for each date or time type values of
+// value, values of every other JSON kind, and for each date or time type values of
 // the type, and for each type with a time of day two spellings of one value.
 // A year, a year and month and a date have one spelling each.
 func TestSortCorpus_ReachesEveryClass(t *testing.T) {
@@ -104,6 +123,14 @@ func TestSortCorpus_ReachesEveryClass(t *testing.T) {
 	}
 	require.Greater(t, numbers, 30)
 	require.Greater(t, others, 100)
+	// Every class meets values of every other JSON kind.
+	kinds := map[gjson.Type]int{}
+	for _, v := range values {
+		kinds[gjson.Parse(v).Type]++
+	}
+	for _, k := range []gjson.Type{gjson.Number, gjson.String, gjson.True, gjson.False, gjson.JSON, gjson.Null} {
+		require.Greater(t, kinds[k], 0, "no stored value of the JSON kind %s", k)
+	}
 	for _, x := range []float64{math.Inf(1), math.Inf(-1), math.MaxFloat64, -math.MaxFloat64, 5e-324, -5e-324, 0, 2.5, -2.5} {
 		require.True(t, sortValuesOf[x], "no stored number has the sort value %v", x)
 	}

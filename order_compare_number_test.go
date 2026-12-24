@@ -118,3 +118,17 @@ func TestNumberSortValue_Thresholds(t *testing.T) {
 		}
 	}
 }
+
+// A number that sorts by its text, as every value that is no date does under a
+// date sort, has the text of the value it stands for: 2.5 written with 100,000
+// zeros and an exponent that cancels them is "2.5", after "1" and before "3".
+func TestLessByOrder_NumberTextIsItsValue(t *testing.T) {
+	long := ent("a", `{"n":0.`+strings.Repeat("0", 100_000)+`25e100001}`)
+	one, three := ent("b", `{"n":"1"}`), ent("c", `{"n":"3"}`)
+	for _, kind := range []spi.OrderKind{spi.OrderText, spi.OrderTemporal} {
+		specs := []spi.OrderSpec{{Path: "n", Source: spi.SourceData, Kind: kind, Type: spi.LocalDate}}
+		if !spi.LessByOrder(one, long, specs) || !spi.LessByOrder(long, three, specs) {
+			t.Errorf("kind %v: the long literal does not sort between \"1\" and \"3\" by the text \"2.5\"", kind)
+		}
+	}
+}

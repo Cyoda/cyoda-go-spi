@@ -61,6 +61,26 @@ that. The random choices have a fixed seed, which the run logs too.
 `FuzzPushdown` makes the same comparisons for filters that Go's fuzzing engine
 makes up, over the committed state. Without `-fuzz` it runs its seed inputs.
 
+## Sort order
+
+`SortSoundness` is a test of its own that your plugin calls. It stores numbers
+at the edges of their sort value (`spi.NumberSortValue`), dates and times of
+every type in several spellings, text, booleans, null and absent values, sorts
+them with `Search` under every ordering class in both directions, and compares
+each answer with `spi.LessByOrder`. Rows that tie under the order may come in
+any order. With `InTx` it does the same inside a transaction that has written,
+changed and deleted rows.
+
+```go
+func TestSortSoundness(t *testing.T) {
+	spitest.SortSoundness(t, spitest.SortHarness{
+		Factory: factory,
+		Ctx:     ctx, // carries the tenant
+		InTx:    true,
+	})
+}
+```
+
 ## Conformance against latest SPI HEAD (recommended for plugin authors)
 
 If you maintain a third-party storage plugin, add a nightly job to your

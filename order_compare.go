@@ -2,6 +2,7 @@ package spi
 
 import (
 	"bytes"
+	"strings"
 	"time"
 
 	"github.com/tidwall/gjson"
@@ -112,14 +113,12 @@ func compareOrderValues(av, bv orderValue, kind OrderKind) int {
 // sort by. Every backend's numeric sort key gives this value for a stored
 // number.
 func NumberSortValue(raw string) (float64, bool) {
-	if !gjson.Valid(raw) {
+	raw = strings.Trim(raw, " \t\n\r")
+	// A JSON value that starts with a minus sign or a digit is a number.
+	if raw == "" || raw[0] != '-' && (raw[0] < '0' || raw[0] > '9') || !gjson.Valid(raw) {
 		return 0, false
 	}
-	r := gjson.Parse(raw)
-	if r.Type != gjson.Number {
-		return 0, false
-	}
-	return JSONNumberFloat64(r.Raw), true
+	return JSONNumberFloat64(raw), true
 }
 
 // orderLeafValue resolves s.Path against e.Data through [ParseFilterPath] and
@@ -129,8 +128,9 @@ func NumberSortValue(raw string) (float64, bool) {
 // key never carries a subscript (see the plugin validators that reject one on
 // an OrderSpec), so this is always a 0-or-1-value resolution: absent, or the
 // single value the path names. Under OrderTemporal a stored string of the
-// field's date or time type (s.Type) is read as that type, and under
-// OrderNumeric a stored number is read as its [NumberSortValue].
+// field's date or time type (s.Type) is read as that type. A stored number is
+// read as its [NumberSortValue]: under OrderNumeric that is its key, and under
+// any other class its text, when not all digits, is that value's.
 func orderLeafValue(e *Entity, s OrderSpec) (orderValue, bool) {
 	if s.Source == SourceMeta {
 		return orderMetaLeaf(e, s.Path)
@@ -164,10 +164,14 @@ func orderLeafValue(e *Entity, s OrderSpec) (orderValue, bool) {
 			return orderValue{at: tv.At(), dated: true}, true
 		}
 	}
-	if s.Kind == OrderNumeric {
-		if x, ok := NumberSortValue(r.Raw); ok {
+	if r.Type == gjson.Number {
+		x, _ := NumberSortValue(r.Raw)
+		if s.Kind == OrderNumeric {
 			return orderValue{num: x, numbered: true}, true
 		}
+		// The text of a number that is not all digits is that of its value,
+		// which gjson's own reading misses for some literals.
+		r.Num = x
 	}
 	return orderValue{r: r}, true
 }

@@ -12,10 +12,11 @@ import (
 // directions), with a final entity_id tiebreaker.
 //
 // For data paths and non-id meta fields, Kind fixes the comparison (byte
-// order text, IEEE-754 numeric, bool false<true, chronological instant) and
-// every backend (memory, sqlite, postgres, commercial) applies the same
-// comparison for a given Kind, so ordering on those fields matches across
-// backends. It mirrors the SQL ORDER BY built by plugins/sqlite/searcher.go
+// order text, a number's [NumberSortValue], bool false<true, chronological
+// instant; under the numeric and temporal classes a value of another kind
+// after those of the class, by its text) and every backend (memory, sqlite,
+// postgres, commercial) applies the same comparison for a given Kind, so
+// ordering on those fields matches across backends. It mirrors the SQL ORDER BY built by plugins/sqlite/searcher.go
 // and plugins/postgres/searcher.go's orderByFieldExpr for that shared-Kind
 // subset.
 //
@@ -50,10 +51,11 @@ func lessByOrderKey(a, b *Entity, s OrderSpec) (decided, less bool) {
 		}
 		return true, aok // present (aok) sorts first, irrespective of Desc
 	}
-	if av.dated != bv.dated {
-		// A value that is not of the field's date or time type sorts after
-		// those that are, irrespective of Desc.
-		return true, av.dated
+	if av.ranked() != bv.ranked() {
+		// A value of the ordering class's own kind (a number, or a date or
+		// time of the field's type) sorts before one that is not,
+		// irrespective of Desc.
+		return true, av.ranked()
 	}
 	var c int
 	if s.Source == SourceMeta && s.Path == "id" {
@@ -73,28 +75,51 @@ func lessByOrderKey(a, b *Entity, s OrderSpec) (decided, less bool) {
 }
 
 // orderValue is one present sort key: a date or time at full precision when
-// dated, else the JSON value r.
+// dated, a number's [NumberSortValue] when numbered, else the JSON value r.
 type orderValue struct {
-	r     gjson.Result
-	at    time.Time
-	dated bool
+	r        gjson.Result
+	at       time.Time
+	dated    bool
+	num      float64
+	numbered bool
 }
 
-// compareOrderValues returns -1/0/1 for two present values, both dated or
-// neither. Dates compare chronologically, with nothing cut; other values
-// compare under the ordering class.
+// ranked reports whether the value is of the ordering class's own kind, which
+// sorts before every other present value.
+func (v orderValue) ranked() bool { return v.dated || v.numbered }
+
+// compareOrderValues returns -1/0/1 for two present values, both ranked or
+// neither. Dates compare chronologically, with nothing cut, and numbers by
+// their sort value; other values compare under the ordering class.
 func compareOrderValues(av, bv orderValue, kind OrderKind) int {
-	if av.dated {
+	switch {
+	case av.dated:
 		return av.at.Compare(bv.at)
-	}
-	switch kind {
-	case OrderNumeric:
-		return cmpOrderFloat(av.r.Float(), bv.r.Float())
-	case OrderBool:
+	case av.numbered:
+		return cmpOrderFloat(av.num, bv.num)
+	case kind == OrderBool:
 		return cmpOrderBool(av.r.Bool(), bv.r.Bool())
-	default: // OrderText, and under OrderTemporal a value that is no date
+	default: // OrderText, and under OrderNumeric or OrderTemporal a value of another kind
 		return bytes.Compare([]byte(av.r.String()), []byte(bv.r.String()))
 	}
+}
+
+// NumberSortValue is the sort value of a JSON value under [OrderNumeric],
+// given its raw JSON text: for a JSON number, the float64 it stands for
+// ([JSONNumberFloat64]), so +Inf from 2^1024 − 2^970 up, −Inf from
+// −(2^1024 − 2^970) down, 0 up to 2^-1075 in magnitude, and otherwise the
+// nearest float64; ok is false for any other value, which has no number to
+// sort by. Every backend's numeric sort key gives this value for a stored
+// number.
+func NumberSortValue(raw string) (float64, bool) {
+	if !gjson.Valid(raw) {
+		return 0, false
+	}
+	r := gjson.Parse(raw)
+	if r.Type != gjson.Number {
+		return 0, false
+	}
+	return JSONNumberFloat64(r.Raw), true
 }
 
 // orderLeafValue resolves s.Path against e.Data through [ParseFilterPath] and
@@ -104,7 +129,8 @@ func compareOrderValues(av, bv orderValue, kind OrderKind) int {
 // key never carries a subscript (see the plugin validators that reject one on
 // an OrderSpec), so this is always a 0-or-1-value resolution: absent, or the
 // single value the path names. Under OrderTemporal a stored string of the
-// field's date or time type (s.Type) is read as that type.
+// field's date or time type (s.Type) is read as that type, and under
+// OrderNumeric a stored number is read as its [NumberSortValue].
 func orderLeafValue(e *Entity, s OrderSpec) (orderValue, bool) {
 	if s.Source == SourceMeta {
 		return orderMetaLeaf(e, s.Path)
@@ -136,6 +162,11 @@ func orderLeafValue(e *Entity, s OrderSpec) (orderValue, bool) {
 	if s.Kind == OrderTemporal && r.Type == gjson.String {
 		if tv, ok := ParseTemporalSubtype(r.Str, s.Type); ok {
 			return orderValue{at: tv.At(), dated: true}, true
+		}
+	}
+	if s.Kind == OrderNumeric {
+		if x, ok := NumberSortValue(r.Raw); ok {
+			return orderValue{num: x, numbered: true}, true
 		}
 	}
 	return orderValue{r: r}, true

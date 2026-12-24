@@ -76,13 +76,17 @@ const (
 // exclude them: text equal to the operand has the operand's type.
 //
 // A date, time or UUID leaf compares the value, not the text. A test of the
-// plain stored text can miss rows there ([LeafView.ParsesStoredText]): two
-// spellings of one value are two texts. A comparison of values that is coarser
-// than the operand, for example at microseconds, is a LeafSuperset only if it
-// rounds outward: a lower bound down, an upper bound up, an exclusive bound
-// made inclusive, and EQ turned into the range that holds the operand. This
-// applies to creationDate and lastUpdateTime too, where ParsesStoredText is
-// false: an operand may be finer than the precision the store stamps with.
+// plain stored text can miss rows there: two spellings of one value are two
+// texts. A date or time leaf on a data field is pushed only over a key that
+// reads each stored string as [ParseTemporalSubtype] reads it as the
+// condition's type, and is no key for any other value; the stored strings it
+// reads as that type are those [StringTypeOf] types as it. A UUID leaf on a
+// data field is not pushed ([LeafView.ParsesStoredText]). A comparison of
+// values that is coarser than the operand, for example at microseconds, is a
+// LeafSuperset only if it rounds outward: a lower bound down, an upper bound
+// up, an exclusive bound made inclusive, and EQ turned into the range that
+// holds the operand. This applies to creationDate and lastUpdateTime too: an
+// operand may be finer than the precision the store stamps with.
 //
 // For a negative operator (NOT_EQUAL, the NOT_ and the INOT_ forms) the same
 // test errs the forbidden way. The operator matches every present value of
@@ -172,17 +176,21 @@ type StringRange struct {
 	Lo, Hi string
 }
 
-// ParsesStoredText reports whether the leaf compares the value a stored string
-// denotes, and not its text: a data field compared as a date, a time or a UUID.
-// Several spellings denote one such value, so a test of the stored text can
-// miss rows and is not even a [LeafSuperset]. It is false for a built-in field,
-// whose store holds a date as a date and a UUID in one spelling.
+// ParsesStoredText reports whether the leaf is a UUID condition on a data
+// field, which a backend leaves to the kernel ([LeafResidual]). It compares the
+// UUID a stored string denotes, and not its text: several spellings denote one
+// UUID, so a test of the stored text can miss rows and is not even a
+// [LeafSuperset]. Model discovery never declares UUID on a data field, so no
+// request reaches this leaf. It is false for a built-in field, whose store
+// holds a UUID in one spelling, and for a date or time condition, which a
+// backend pushes over a date key (see "Which way a query may err" on
+// [LeafView]).
 //
 // [LeafView.StoredTextSelectsDates] is the opposite case: there the leaf
 // compares text, and a test of the stored text can only select too many rows.
 // At most one of the two is true.
 func (l LeafView) ParsesStoredText() bool {
-	return l.Source == SourceData && (l.OperandType == UUIDType || isTemporalSubtype(l.OperandType))
+	return l.Source == SourceData && l.OperandType == UUIDType
 }
 
 // StoredTextSelectsDates reports whether a test of the plain stored text

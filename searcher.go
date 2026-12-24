@@ -62,7 +62,7 @@ type OrderKind int
 
 const (
 	OrderText     OrderKind = iota // byte order: BINARY / COLLATE "C" / bytes.Compare
-	OrderNumeric                   // IEEE-754 double
+	OrderNumeric                   // a number's NumberSortValue; numbers first (data paths: see OrderSpec)
 	OrderBool                      // false < true
 	OrderTemporal                  // chronological, at full precision (data paths: see OrderSpec.Type)
 )
@@ -87,6 +87,11 @@ const (
 // declares several string-kind types has no single chronological order: it
 // sorts with Kind OrderText. Type is not read for any other Kind, nor for a
 // meta path.
+//
+// Under OrderNumeric on a data path a stored number orders by its
+// [NumberSortValue]. A present value that is no number sorts after every
+// number, and before absent ones, in both directions; such values order by
+// their text.
 type OrderSpec struct {
 	Path   string
 	Source FieldSource

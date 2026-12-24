@@ -45,9 +45,23 @@ package spi
 // fails with the retryable ErrConflict, and the other with
 // ErrUniqueViolation, because the value it claims is still held when the
 // first rolls back; the retry gets ErrUniqueViolation.
+//
+// A key compares values as an EQUALS condition does: two values that
+// condition calls equal claim the same value, and two it calls different do
+// not. A date or time is compared by value of its type, so two spellings of
+// one instant collide. DateTypes records, per field, which strings are dates:
+// a string is a date of the one recorded type [StringTypeOf] gives it over
+// that field's record; any other string is text, compared byte for byte.
 type UniqueKey struct {
 	ID     string
 	Fields []string
+	// DateTypes is parallel to Fields: the date and time types each field
+	// declared when the key was defined. A field with none has an empty set.
+	// It is required: ComputeClaims refuses a key whose DateTypes does not
+	// have one set per field, as an internal error. A store keeps it as it
+	// keeps the rest of the key; in JSON each set is a list of type names
+	// and an empty set is [], distinct from no record.
+	DateTypes []DateTypeSet
 }
 
 // UniqueClaim is a computed assertion: the store must guarantee no OTHER live

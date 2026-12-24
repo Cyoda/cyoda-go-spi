@@ -132,4 +132,30 @@
 //     the plan is exact: everything was pushed and every pushed leaf is
 //     exact ([Pushdown].Residual is nil). Only then may a plugin skip the
 //     re-check, push a row limit or aggregate in its own dialect.
+//
+// # Unique keys
+//
+// A store enforces the unique keys of its stored model ([UniqueKey]) and
+// computes the claims of an entity with [ComputeClaims], never by its own
+// reading of the document. A claim compares values as an EQUALS condition
+// does, so a date or time is claimed by its value: each key records, in
+// UniqueKey.DateTypes, the date and time types of each of its fields, and
+// [ClaimToken] types a string by that record alone, with no schema. A store
+// keeps the record with the key and returns it unchanged; a key without one
+// cannot be claimed.
+//
+// A search whose EQUALS leaves cover a whole key may find its rows through
+// that key's claims: the engine passes the model's keys in
+// SearchOptions.UniqueKeys, and [PlanKeyLookup] gives the key and the claim
+// signatures to look up. The claims hold the current committed state: there
+// every entity the filter matches holds one of them, so the lookup is only an
+// access path, and the filter is still applied to every row it finds. They do
+// not cover any other state. At a point in time a store does not use them.
+// Inside a transaction they miss two kinds of match: the transaction's own
+// writes, which claim nothing until it commits, and, when the transaction
+// reads at a snapshot older than the claims, the snapshot's holder of a value
+// that a later commit moved to another entity. A store uses them inside a
+// transaction only if it reads the claims at the transaction's snapshot and
+// adds the entities the transaction wrote; otherwise it does not use them
+// there.
 package spi

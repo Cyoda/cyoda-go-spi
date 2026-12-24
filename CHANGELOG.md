@@ -14,6 +14,20 @@ MAINTAINING.md.
 
 ### Breaking
 
+- **Unique keys compare dates by value; `UniqueKey.DateTypes` is required.**
+  A claim token follows the value's type, as an EQUALS condition does: a
+  string that is a date or time of a type the key records for its field is
+  `t:{TYPE}:{seconds}.{nanoseconds}` (seconds of `TemporalValue.At` since
+  1970 rounded toward −∞, nanoseconds nine digits), so two spellings of one
+  instant claim the same value. Every other string is text, `s{len}:{v}`, and
+  numbers and booleans are unchanged. `UniqueKey.DateTypes` (one
+  `DateTypeSet` per field, `[]` for a field with none) is the record, and
+  `ComputeClaims` refuses a key without one as an internal error. A store
+  that persists `UniqueKey` keeps the field: `DateTypeSet` marshals as a list
+  of type names and refuses any other name. New: `DateTypeSet`,
+  `NewDateTypeSet`, `ClaimToken`. The new conformance subtests
+  `Unique/DateSpellingsCollide` and `Unique/TextDatesDistinct` cover it.
+
 - **`ExpandLeaf` takes the operand with its JSON kind; operands that fit no
   declared type are refused with `ErrOperandTypeMismatch`; `FilterCoercion`
   removed** (notified: cyoda/cyoda-go-cassandra#126). An operand has a type on
@@ -222,6 +236,24 @@ MAINTAINING.md.
 
 ### Added
 
+- **`PlanKeyLookup` and `SearchOptions.UniqueKeys`: a search may find its
+  rows through a unique key's claims.** The engine passes the model's keys in
+  `SearchOptions.UniqueKeys`. When a filter's EQUALS leaves (one leaf, or the
+  direct children of an AND) cover every field of a key, `PlanKeyLookup`
+  returns the key and the claim signatures a matching entity holds, computed
+  with `ClaimToken` under the key's date-type record, so another spelling of
+  a number or a date finds its holder. It declines a UUID operand, a token
+  holding U+0000, and a number no claim can hold; the search then answers as
+  it would without the keys. The lookup is an access path only: the filter is
+  still applied to every row. The claims cover the current committed state
+  only; inside a transaction they miss its own writes and, at a snapshot older
+  than the claims, the snapshot's holder of a value a later commit moved, so a
+  store uses them there only if it covers both. The conformance
+  group `UniqueSearch` holds Search to the kernel on keyed models, inside a
+  transaction too, and across tenants (`OtherTenant`), on every backend. The
+  `Unique` suite gains `Unique/OtherTenant`: two tenants hold the same
+  unique-key value, and each still refuses a second holder of it, because
+  claims are per tenant.
 - **`PlanPushdown`: one split of a filter for storage plugins.** It returns
   the tree to render in the plugin's query language and the filter to
   re-check, from the plugin's classification of each leaf (`LeafResidual`,

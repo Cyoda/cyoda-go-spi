@@ -6,7 +6,9 @@ import (
 	"testing"
 )
 
-func ks() []UniqueKey { return []UniqueKey{{ID: "k", Fields: []string{"$.email", "$.age"}}} }
+func ks() []UniqueKey {
+	return []UniqueKey{{ID: "k", Fields: []string{"$.email", "$.age"}, DateTypes: []DateTypeSet{{}, {}}}}
+}
 
 func TestComputeClaims_Full(t *testing.T) {
 	c, e := ComputeClaims(ks(), []byte(`{"email":"a@x.com","age":42}`))
@@ -54,8 +56,8 @@ func TestComputeClaims_BigInt(t *testing.T) {
 }
 
 func TestComputeClaims_TypeTag(t *testing.T) {
-	a, _ := ComputeClaims([]UniqueKey{{ID: "k", Fields: []string{"$.v"}}}, []byte(`{"v":"1"}`))
-	b, _ := ComputeClaims([]UniqueKey{{ID: "k", Fields: []string{"$.v"}}}, []byte(`{"v":1}`))
+	a, _ := ComputeClaims([]UniqueKey{{ID: "k", Fields: []string{"$.v"}, DateTypes: []DateTypeSet{{}}}}, []byte(`{"v":"1"}`))
+	b, _ := ComputeClaims([]UniqueKey{{ID: "k", Fields: []string{"$.v"}, DateTypes: []DateTypeSet{{}}}}, []byte(`{"v":1}`))
 	if a[0].Signature == b[0].Signature {
 		t.Fatal(`"1" != 1`)
 	}
@@ -76,14 +78,14 @@ func TestComputeClaims_Partial(t *testing.T) {
 }
 
 func TestComputeClaims_OverBound(t *testing.T) {
-	_, e := ComputeClaims([]UniqueKey{{ID: "k", Fields: []string{"$.v"}}}, []byte(`{"v":1e1000000000}`))
+	_, e := ComputeClaims([]UniqueKey{{ID: "k", Fields: []string{"$.v"}, DateTypes: []DateTypeSet{{}}}}, []byte(`{"v":1e1000000000}`))
 	if !errors.Is(e, ErrPartialUniqueKey) {
 		t.Fatalf("over-bound must reject pre-materialization, got %v", e)
 	}
 }
 
 func TestComputeClaims_NonScalar(t *testing.T) {
-	_, e := ComputeClaims([]UniqueKey{{ID: "k", Fields: []string{"$.v"}}}, []byte(`{"v":{"x":1}}`))
+	_, e := ComputeClaims([]UniqueKey{{ID: "k", Fields: []string{"$.v"}, DateTypes: []DateTypeSet{{}}}}, []byte(`{"v":{"x":1}}`))
 	if !errors.Is(e, ErrPartialUniqueKey) {
 		t.Fatalf("non-scalar must reject, got %v", e)
 	}
@@ -91,14 +93,14 @@ func TestComputeClaims_NonScalar(t *testing.T) {
 
 func TestComputeClaims_NonScalarArray(t *testing.T) {
 	// An array value at a declared key path is non-scalar and must be rejected.
-	_, e := ComputeClaims([]UniqueKey{{ID: "k", Fields: []string{"$.v"}}}, []byte(`{"v":[1,2]}`))
+	_, e := ComputeClaims([]UniqueKey{{ID: "k", Fields: []string{"$.v"}, DateTypes: []DateTypeSet{{}}}}, []byte(`{"v":[1,2]}`))
 	if !errors.Is(e, ErrPartialUniqueKey) {
 		t.Fatalf("array non-scalar must reject with ErrPartialUniqueKey, got %v", e)
 	}
 }
 
 func TestComputeClaims_Nested(t *testing.T) {
-	c, e := ComputeClaims([]UniqueKey{{ID: "k", Fields: []string{"$.a.b"}}}, []byte(`{"a":{"b":7}}`))
+	c, e := ComputeClaims([]UniqueKey{{ID: "k", Fields: []string{"$.a.b"}, DateTypes: []DateTypeSet{{}}}}, []byte(`{"a":{"b":7}}`))
 	if e != nil || len(c) != 1 {
 		t.Fatalf("nested: %+v %v", c, e)
 	}
@@ -108,7 +110,7 @@ func TestComputeClaims_Nested(t *testing.T) {
 // injectivity (collision-safety) property of the signature scheme.  Distinct
 // value-sets must NEVER produce the same signature.
 func TestComputeClaims_NoCollision(t *testing.T) {
-	ab := []UniqueKey{{ID: "k", Fields: []string{"$.a", "$.b"}}}
+	ab := []UniqueKey{{ID: "k", Fields: []string{"$.a", "$.b"}, DateTypes: []DateTypeSet{{}, {}}}}
 
 	tests := []struct {
 		name string
@@ -206,7 +208,7 @@ func TestComputeClaims_NoCollision(t *testing.T) {
 // TestComputeClaims_CoeffDigitBoundary verifies that the coeff-digit DoS guard
 // accepts exactly maxCoeffDigits (64) coefficient characters and rejects 65.
 func TestComputeClaims_CoeffDigitBoundary(t *testing.T) {
-	singleField := []UniqueKey{{ID: "k", Fields: []string{"$.v"}}}
+	singleField := []UniqueKey{{ID: "k", Fields: []string{"$.v"}, DateTypes: []DateTypeSet{{}}}}
 
 	// 64-digit integer: must canonicalize and emit a claim.
 	digits64 := "1234567890123456789012345678901234567890123456789012345678901234" // 64 chars
@@ -222,5 +224,81 @@ func TestComputeClaims_CoeffDigitBoundary(t *testing.T) {
 	_, err = ComputeClaims(singleField, doc65)
 	if !errors.Is(err, ErrPartialUniqueKey) {
 		t.Errorf("65-digit value must fail with ErrPartialUniqueKey, got: %v", err)
+	}
+}
+
+func TestComputeClaims_DateTokens(t *testing.T) {
+	zoned := NewDateTypeSet(ZonedDateTime)
+	localTime := NewDateTypeSet(LocalTime)
+	localDate := NewDateTypeSet(LocalDate) // the record of a field [LOCAL_DATE, STRING]
+	none := NewDateTypeSet()
+
+	tests := []struct {
+		name   string
+		record DateTypeSet
+		value  string // the JSON literal at $.d
+		want   string
+	}{
+		{"zoned in UTC", zoned, `"2024-01-01T00:00:00Z"`, "t:ZONED_DATE_TIME:1704067200.000000000"},
+		{"zoned at an offset, same instant", zoned, `"2024-01-01T01:00:00+01:00"`, "t:ZONED_DATE_TIME:1704067200.000000000"},
+		{"zoned before 1970 with a fraction", zoned, `"1969-12-31T23:59:59.5Z"`, "t:ZONED_DATE_TIME:-1.500000000"},
+		{"text on a zoned field", zoned, `"hello"`, "s5:hello"},
+		{"local time, minutes", localTime, `"10:00"`, "t:LOCAL_TIME:36000.000000000"},
+		{"local time, seconds", localTime, `"10:00:00"`, "t:LOCAL_TIME:36000.000000000"},
+		{"local date", localDate, `"2024-06-01"`, "t:LOCAL_DATE:1717200000.000000000"},
+		{"text on a local-date field", localDate, `"hello"`, "s5:hello"},
+		{"a zoned date on a local-date field is text", localDate, `"2024-01-01T00:00:00Z"`, "s20:2024-01-01T00:00:00Z"},
+		{"no record: a zoned date is text", none, `"2024-01-01T00:00:00Z"`, "s20:2024-01-01T00:00:00Z"},
+		{"no record: a time is text", none, `"10:00"`, "s5:10:00"},
+		{"number", none, `42`, "n:42"},
+		{"number with a fraction", none, `42.0`, "n:42"},
+		{"number with an exponent", none, `4.2e1`, "n:42"},
+		{"number on a dated field", zoned, `42`, "n:42"},
+		{"true", zoned, `true`, "b:true"},
+		{"false", none, `false`, "b:false"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			key := UniqueKey{ID: "k", Fields: []string{"$.d"}, DateTypes: []DateTypeSet{tc.record}}
+			c, err := ComputeClaims([]UniqueKey{key}, []byte(`{"d":`+tc.value+`}`))
+			if err != nil || len(c) != 1 {
+				t.Fatalf("claims %+v, err %v", c, err)
+			}
+			if c[0].Signature != tc.want {
+				t.Fatalf("token: got %q, want %q", c[0].Signature, tc.want)
+			}
+		})
+	}
+}
+
+func TestComputeClaims_RecordRequired(t *testing.T) {
+	for _, key := range []UniqueKey{
+		{ID: "k", Fields: []string{"$.a", "$.b"}},
+		{ID: "k", Fields: []string{"$.a", "$.b"}, DateTypes: []DateTypeSet{{}}},
+		{ID: "k", Fields: []string{"$.a"}, DateTypes: []DateTypeSet{{}, {}}},
+	} {
+		for _, doc := range []string{`{"a":"x","b":"y"}`, `{}`} {
+			_, err := ComputeClaims([]UniqueKey{key}, []byte(doc))
+			if err == nil {
+				t.Errorf("key %+v, doc %s: a key whose record does not match its fields must fail", key, doc)
+				continue
+			}
+			if errors.Is(err, ErrPartialUniqueKey) {
+				t.Errorf("key %+v, doc %s: a missing record is an internal error, not the client's; got %v", key, doc, err)
+			}
+		}
+	}
+}
+
+func TestClaimToken_RecordOfDatesOnly(t *testing.T) {
+	for _, v := range []any{"x", "2024-01-01", json.Number("1"), true} {
+		_, err := ClaimToken(v, DateTypeSet{LocalDate, String})
+		if err == nil {
+			t.Errorf("%#v: a record holding a type that is no date or time type must be refused", v)
+			continue
+		}
+		if errors.Is(err, ErrPartialUniqueKey) {
+			t.Errorf("%#v: a malformed record is an internal error, not the client's; got %v", v, err)
+		}
 	}
 }

@@ -44,6 +44,9 @@ type SearchOptions struct {
 	// them, and inside a transaction they miss the transaction's own writes
 	// and, at a snapshot older than the claims, the snapshot's holder of a
 	// value a later commit moved. See "Unique keys" in the package doc.
+	//
+	// The slice is read-only: it is the model's keys as the engine holds
+	// them, shared with its model cache, and a store must not modify it.
 	UniqueKeys []UniqueKey
 }
 

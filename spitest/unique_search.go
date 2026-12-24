@@ -40,6 +40,7 @@ func runUniqueSearchSuite(t *testing.T, h Harness, tracker *skipTracker) {
 	runSubtest(t, h, tracker, "NulOperand", testUniqueSearchNulOperand)
 	runSubtest(t, h, tracker, "Composite", testUniqueSearchComposite)
 	runSubtest(t, h, tracker, "LimitWithOrder", testUniqueSearchLimitWithOrder)
+	runSubtest(t, h, tracker, "OtherTenant", testUniqueSearchOtherTenant)
 	runSubtest(t, h, tracker, "InTx/OwnHolder", testUniqueSearchInTxOwnHolder)
 	runSubtest(t, h, tracker, "InTx/MovedOff", testUniqueSearchInTxMovedOff)
 	runSubtest(t, h, tracker, "InTx/Deleted", testUniqueSearchInTxDeleted)
@@ -134,6 +135,19 @@ func testUniqueSearchHolder(t *testing.T, h Harness) {
 	a := k.save(t, "", codeOf("A"))
 	k.save(t, "", codeOf("B"))
 	k.requireSearch(t, k.ctx, dataEq("code", "A", spi.String), a)
+}
+
+// A value held in one tenant is not found by another, which may hold the
+// same value itself: each finds only its own entity.
+func testUniqueSearchOtherTenant(t *testing.T, h Harness) {
+	a := newKeySearch(t, h, oneFieldKey("code"))
+	b := newKeySearch(t, h, oneFieldKey("code"))
+	inA := a.save(t, "", codeOf("V"))
+	b.requireSearch(t, b.ctx, dataEq("code", "V", spi.String))
+	inB := b.save(t, "", codeOf("V"))
+	require.NotEqual(t, inA, inB)
+	b.requireSearch(t, b.ctx, dataEq("code", "V", spi.String), inB)
+	a.requireSearch(t, a.ctx, dataEq("code", "V", spi.String), inA)
 }
 
 // After the holder is deleted nothing holds the value, and nothing is found.

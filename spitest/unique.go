@@ -43,6 +43,7 @@ func runUniqueSuite(t *testing.T, h Harness, tracker *skipTracker) {
 	runSubtest(t, h, tracker, "KeylessModelCommitsNoClaims", testUniqueKeylessModelCommitsNoClaims)
 	runSubtest(t, h, tracker, "DateSpellingsCollide", testUniqueDateSpellingsCollide)
 	runSubtest(t, h, tracker, "TextDatesDistinct", testUniqueTextDatesDistinct)
+	runSubtest(t, h, tracker, "OtherTenant", testUniqueOtherTenant)
 }
 
 // codeKey is the single-field unique key over $.code the cases declare.
@@ -157,6 +158,17 @@ func (f *uniqueFixture) requireClaimed(t *testing.T, value, why string) {
 func (f *uniqueFixture) requireFree(t *testing.T, value, why string) {
 	t.Helper()
 	require.NoError(t, f.saveNonTx(t, uniqueModel, newID(), codeOf(value)), "%s: value %q must be free", why, value)
+}
+
+// Claims are per tenant: two tenants hold the same value, and each still
+// refuses a second holder of it.
+func testUniqueOtherTenant(t *testing.T, h Harness) {
+	a := newUniqueFixture(t, h)
+	b := newUniqueFixture(t, h)
+	a.seed(t, "x")
+	b.seed(t, "x")
+	a.requireClaimed(t, "x", "held in its own tenant")
+	b.requireClaimed(t, "x", "held in its own tenant")
 }
 
 // A transaction's commit enforces the keys of the stored model against an

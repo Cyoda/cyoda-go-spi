@@ -250,7 +250,7 @@ MAINTAINING.md.
   than the claims, the snapshot's holder of a value a later commit moved, so a
   store uses them there only if it covers both. The conformance
   group `UniqueSearch` holds Search to the kernel on keyed models, inside a
-  transaction too, on every backend.
+  transaction too, and across tenants (`OtherTenant`), on every backend.
 - **`PlanPushdown`: one split of a filter for storage plugins.** It returns
   the tree to render in the plugin's query language and the filter to
   re-check, from the plugin's classification of each leaf (`LeafResidual`,

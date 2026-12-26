@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math/big"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -79,6 +80,36 @@ func PushdownStoredNumbers() []string {
 	return slices.Concat(storedNumbers, longNumbers)
 }
 
+// storedSortNumbers are the stored numbers at the edges of the numeric sort
+// value ([spi.NumberSortValue]): beyond float64 and below its smallest
+// subnormal, at the thresholds where the value becomes ±Inf and 0 and the
+// literals just inside them, two literals either side of the midpoint of 1 and
+// the next float64, more digits than float64 holds, and an exponent that only
+// a long coefficient brings back into range.
+var storedSortNumbers = func() []string {
+	pow2 := func(n uint) *big.Int { return new(big.Int).Lsh(big.NewInt(1), n) }
+	overflow := new(big.Int).Sub(pow2(1024), pow2(970)) // the midpoint of the largest float64 and 2^1024
+	belowOverflow := new(big.Int).Sub(overflow, big.NewInt(1))
+	// 2^-1075, half the smallest subnormal, is 5^1075 / 10^1075.
+	fives := new(big.Int).Exp(big.NewInt(5), big.NewInt(1075), nil).String()
+	halfSubnormal := "0." + strings.Repeat("0", 1075-len(fives)) + fives
+	return []string{
+		"1e400", "-1e400", "1e-400", "-1e-400", "-0", "0", "5", "5.0", "-1", "42", "1e-320",
+		overflow.String(), "-" + overflow.String(), belowOverflow.String(), "-" + belowOverflow.String(),
+		halfSubnormal, halfSubnormal + "1", "-" + halfSubnormal + "1",
+		"1.00000000000000011102230246251565404236316680908203124", "1.00000000000000011102230246251565404236316680908203126",
+		"167296.634425856245799", "1.67296634425856245799e5", "123456789012345678901234567890123456789",
+		longLiteral, "-" + longLiteral,
+	}
+}()
+
+// SortNumbers returns the stored numbers of the sort corpus as raw JSON
+// literals, for a plugin's own test of its numeric sort key against
+// [spi.NumberSortValue].
+func SortNumbers() []string {
+	return slices.Clone(storedSortNumbers)
+}
+
 const (
 	corpusUUID     = "550e8400-e29b-41d4-a716-446655440000"
 	otherUUID      = "550e8400-e29b-41d4-a716-446655440001"
@@ -100,8 +131,12 @@ var storedTexts = []string{
 	// Around the surrogate gap and at the last code point.
 	"퟿", "퟿x", "", "￿", "\U00010000", "\U0010FFFF", "\U0010FFFF\U0010FFFF", "a\U0010FFFF", "a\U0010FFFFb",
 	"😀", "😀a", "😁", "é", "é",
-	// Text that looks like a date or a time and is none.
-	"2024-13", "2024-02-30", "24:00", "999",
+	// Text that looks like a date or a time and is none: an invalid day, 29
+	// February of a common year, hour 24, minute or second 60, an offset
+	// without its colon, a lower-case t or z.
+	"2024-13", "2024-02-30", "24:00", "999", "2023-02-29", "1900-02-29", "2024-04-31", "00:60", "10:00:60",
+	"2023-02-29T10:00Z", "2024-01-01T24:00:00", "2024-01-01T24:00:00Z", "2024-01-01T00:60:00Z", "2024-01-01T00:00:60Z",
+	"2024-01-01T00:00:00+0100", "2024-01-01t00:00:00Z", "2024-01-01T00:00:00z",
 	// One UUID in both cases and in three forms that are no UUID to the
 	// kernel (braces, a urn, bare digits), and others, three of them
 	// time-based.
@@ -111,23 +146,62 @@ var storedTexts = []string{
 }
 
 // storedTemporals are the stored strings of each temporal type, several of
-// them one value in two spellings. Each is also an operand.
+// them one value in two spellings. Each is also an operand. Besides ordinary
+// values each type has the years 0000 and 9999, a value before 1970, and the
+// spellings the kernel reads as one value: a one-digit hour, "," for ".", a
+// fraction of 1 to 9 digits, with trailing zeros, and of 10 digits, which is
+// cut to 9; "Z", "+00:00" and "-00:00"; an offset of 24 hours or of minute 60;
+// a zoned date-time without seconds. Two instants leave the years 0000 to 9999
+// in UTC. 29 February is a date of a leap year only, 2000 among them.
 var storedTemporals = []struct {
 	typ   spi.DataType
 	texts []string
 }{
-	{spi.Year, []string{"1969", "2023", "2024", "2025"}},
-	{spi.YearMonth, []string{"2023-12", "2024-01", "2024-09", "2024-10"}},
-	{spi.LocalDate, []string{"1969-12-31", "2023-12-31", "2024-01-01", "2024-09-01", "2024-09-09", "2024-09-10"}},
+	{spi.Year, []string{"1969", "2023", "2024", "2025", "0000", "9999"}},
+	{spi.YearMonth, []string{"2023-12", "2024-01", "2024-09", "2024-10", "0000-01", "9999-12", "1969-12"}},
+	{spi.LocalDate, []string{
+		"1969-12-31", "2023-12-31", "2024-01-01", "2024-09-01", "2024-09-09", "2024-09-10",
+		"0000-01-01", "9999-12-31", "2024-02-29", "2000-02-29",
+	}},
 	{spi.LocalDateTime, []string{
 		"2024-01-01T00:00", "2024-01-01T00:00:00", "2024-01-01T00:00:00.000",
 		"2024-09-09T10:11", "2024-09-09T10:11:12.3456", "1970-01-01T10:11:00",
+		"2024-01-01T5:00:00", "2024-01-01T05:00:00", "2024-01-01T00:00:00,5", "2024-01-01T00:00:00.500000000",
+		"2024-01-01T00:00:00.123456789", "2024-01-01T00:00:00.1234567891", "0000-01-01T00:00:00",
+		"9999-12-31T23:59:59.999999999", "1969-12-31T23:59:59.9", "2024-02-29T00:00",
 	}},
-	{spi.LocalTime, []string{"00:00", "00:00:00", "10:11", "10:11:00.000", "10:11:12.3456", "23:59:59.999999999"}},
+	{spi.LocalTime, []string{
+		"00:00", "00:00:00", "10:11", "10:11:00.000", "10:11:12.3456", "23:59:59.999999999",
+		"10:00", "10:00:00", "5:00", "05:00", "10:00:00,5", "10:00:00.5", "00:00:00.000000001", "23:59:59.9999999999",
+	}},
 	{spi.ZonedDateTime, []string{
 		"2024-01-01T00:00Z", "2024-01-01T00:00:00Z", "2024-01-01T01:00:00+01:00", "2023-12-31T19:00-05:00",
 		"2024-01-01T00:00:00.0005Z", "2024-01-01T00:00:00.001Z", "2024-09-09T10:11:12.3456+02:00",
+		"2024-01-01T00:00:00+00:00", "2024-01-01T00:00:00-00:00", "2024-01-01T5:00:00Z", "2024-01-01T05:00:00Z",
+		"2024-01-01T00:00:00,5Z", "2024-01-01T00:00:00.500000000Z", "2024-01-01T00:00:00.123456789Z",
+		"2024-01-01T00:00:00.1234567891Z", "0000-01-01T00:00:00Z", "9999-12-31T23:59:59.999999999Z",
+		"0000-01-01T00:00:00+01:00", "9999-12-31T23:59:59-05:00", "1969-12-31T23:59:59.9Z", "2024-02-29T10:00Z",
+		"2024-01-01T00:00:00+24:00", "2024-01-01T00:00:00+00:60", "2024-01-01T00:00:00+24:60",
 	}},
+}
+
+// PushdownStoredStrings returns every string the corpus stores, the dates and
+// times of each type among them, for a plugin's own test of how its query
+// language reads a stored string.
+func PushdownStoredStrings() []string {
+	out := slices.Clone(storedTexts)
+	for _, t := range storedTemporals {
+		out = append(out, t.texts...)
+	}
+	for _, c := range namedPushdownCases {
+		for _, raw := range c.stored {
+			var s string
+			if json.Unmarshal([]byte(raw), &s) == nil {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
 }
 
 // storedOthers are stored values that are neither a number nor a string.
@@ -722,6 +796,54 @@ var namedPushdownCases = []pushdownCase{
 					compareLeaf(spi.FilterEq, "TextOperandHoldingNUL", "c", spi.String))), []string{`"c"`}},
 		},
 	},
+	{
+		// On a field of dates and text, a date condition compares the stored
+		// dates by value, and a string that is no date (29 February of a
+		// common year, a one-digit month) is text there, which the date
+		// condition does not select and a text condition does.
+		name:   "DateKeyMixedField",
+		stored: []string{`"2024-01-01"`, `"2024-01-02"`, `"2024-02-29"`, `"2023-02-29"`, `"2024-1-01"`, `"abc"`},
+		checks: []pushdownCheck{
+			{compareLeaf(spi.FilterEq, "DateKeyMixedField", "2024-01-01", spi.LocalDate, spi.String), []string{`"2024-01-01"`}},
+			{compareLeaf(spi.FilterGt, "DateKeyMixedField", "2024-01-01", spi.LocalDate, spi.String), []string{`"2024-01-02"`, `"2024-02-29"`}},
+			{compareLeaf(spi.FilterLt, "DateKeyMixedField", "2024-02-01", spi.LocalDate, spi.String), []string{`"2024-01-01"`, `"2024-01-02"`}},
+			{rangeLeaf(spi.FilterBetweenInclusive, "DateKeyMixedField", "2023-01-01", "2024-02-29", spi.LocalDate, spi.String),
+				[]string{`"2024-01-01"`, `"2024-01-02"`, `"2024-02-29"`}},
+			{compareLeaf(spi.FilterEq, "DateKeyMixedField", "2023-02-29", spi.LocalDate, spi.String), []string{`"2023-02-29"`}},
+			{compareLeaf(spi.FilterGt, "DateKeyMixedField", "2024", spi.LocalDate, spi.String), []string{`"2024-1-01"`, `"abc"`}},
+		},
+	},
+	{
+		// On a field of dates and instants, a condition of one type compares
+		// the stored values of that type only: the date 2024-01-01 and the
+		// instant 2024-01-01T00:00:00Z have one key value, of two types. A
+		// local date-time is of neither type.
+		name: "DateKeyTwoDateTypes",
+		stored: []string{`"2024-01-01"`, `"2024-01-02"`, `"2024-01-01T00:00:00Z"`, `"2024-01-01T01:00:00+01:00"`,
+			`"2024-01-02T00:00:00Z"`, `"2024-01-01T00:00:00"`},
+		checks: []pushdownCheck{
+			{compareLeaf(spi.FilterEq, "DateKeyTwoDateTypes", "2024-01-01", spi.LocalDate, spi.ZonedDateTime), []string{`"2024-01-01"`}},
+			{compareLeaf(spi.FilterGte, "DateKeyTwoDateTypes", "2024-01-01", spi.LocalDate, spi.ZonedDateTime), []string{`"2024-01-01"`, `"2024-01-02"`}},
+			{compareLeaf(spi.FilterEq, "DateKeyTwoDateTypes", "2024-01-01T00:00:00Z", spi.LocalDate, spi.ZonedDateTime),
+				[]string{`"2024-01-01T00:00:00Z"`, `"2024-01-01T01:00:00+01:00"`}},
+			{compareLeaf(spi.FilterLt, "DateKeyTwoDateTypes", "2024-01-01T12:00:00Z", spi.LocalDate, spi.ZonedDateTime),
+				[]string{`"2024-01-01T00:00:00Z"`, `"2024-01-01T01:00:00+01:00"`}},
+			{rangeLeaf(spi.FilterBetweenInclusive, "DateKeyTwoDateTypes", "2023-12-31T00:00:00Z", "2024-01-02T00:00:00Z", spi.LocalDate, spi.ZonedDateTime),
+				[]string{`"2024-01-01T00:00:00Z"`, `"2024-01-01T01:00:00+01:00"`, `"2024-01-02T00:00:00Z"`}},
+		},
+	},
+	{
+		// A number, a boolean and null at a path of dates are no date of any
+		// type, though 2024 and 20240101 read like one.
+		name:   "DateKeyNonStrings",
+		stored: []string{"2024", "20240101", "true", "false", "null", `"2024"`, `"2024-01-01"`},
+		checks: []pushdownCheck{
+			{compareLeaf(spi.FilterEq, "DateKeyNonStrings", "2024", spi.Year), []string{`"2024"`}},
+			{compareLeaf(spi.FilterGte, "DateKeyNonStrings", "0000", spi.Year), []string{`"2024"`}},
+			{compareLeaf(spi.FilterGte, "DateKeyNonStrings", "0000-01-01", spi.LocalDate), []string{`"2024-01-01"`}},
+			{rangeLeaf(spi.FilterBetweenInclusive, "DateKeyNonStrings", "0000-01-01", "9999-12-31", spi.LocalDate), []string{`"2024-01-01"`}},
+		},
+	},
 }
 
 // refusedOperandCases are leaves whose operand has no type on the field that
@@ -909,6 +1031,7 @@ var temporalDeclared = [][]spi.DataType{
 var textDeclared = slices.Concat([][]spi.DataType{
 	{spi.String}, {spi.Boolean}, {spi.UUIDType},
 	{spi.Integer, spi.String}, {spi.ZonedDateTime, spi.String}, {spi.LocalDate, spi.String},
+	{spi.LocalDate, spi.ZonedDateTime},
 }, temporalDeclared)
 
 var (
@@ -1307,6 +1430,7 @@ func pushdownFuzzSeeds() []pushdownFuzzInput {
 		seed(spi.FilterGt, "v", "2024-01-01T00:00:00", "", false, spi.LocalDateTime),
 		seed(spi.FilterBetween, "v", "00:00", "23:59", true, spi.LocalTime),
 		seed(spi.FilterGte, "v", "2024-01-01T00:00:00.0005Z", "", true, spi.ZonedDateTime),
+		seed(spi.FilterLt, "v", "2024-01-01T00:00:00+01:00", "", true, spi.LocalDate, spi.ZonedDateTime),
 		seed(spi.FilterContains, "v", "a%", "", true, spi.String),
 		seed(spi.FilterStartsWith, "v", "\U0010FFFF", "", true, spi.String),
 		seed(spi.FilterLt, "v", "b\x00", "", true, spi.String),

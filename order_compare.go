@@ -1,7 +1,7 @@
 package spi
 
 import (
-	"bytes"
+	"strings"
 	"time"
 
 	"github.com/tidwall/gjson"
@@ -11,19 +11,23 @@ import (
 // sequences: each spec in precedence order, missing/null last (both
 // directions), with a final entity_id tiebreaker.
 //
-// For data paths and non-id meta fields, Kind fixes the comparison (byte
-// order text, IEEE-754 numeric, bool false<true, chronological instant) and
-// every backend (memory, sqlite, postgres, commercial) applies the same
-// comparison for a given Kind, so ordering on those fields matches across
-// backends. It mirrors the SQL ORDER BY built by plugins/sqlite/searcher.go
-// and plugins/postgres/searcher.go's orderByFieldExpr for that shared-Kind
-// subset.
+// For data paths and non-id meta fields, Kind fixes the comparison, and it is
+// the order every backend's sort must give (memory, sqlite, postgres,
+// commercial), so ordering on those fields matches across backends. A data
+// path orders its own values first, by the class's key: under OrderNumeric the
+// numbers by their [NumberSortValue], under OrderText the strings by their
+// bytes, under OrderBool the booleans false before true, and under
+// OrderTemporal the strings that parse as the spec's date or time type, by
+// their instant at full precision. Two own values equal on the key tie. Any
+// other present value comes next, grouped by JSON kind in a fixed order:
+// numbers by their [NumberSortValue], strings by their bytes, booleans false
+// before true, and objects and arrays, which tie. The groups keep their order
+// in both directions, and Desc applies inside each group.
 //
 // For Source=SourceMeta, Path="id" — including the terminal tiebreaker —
 // Kind is IGNORED: the comparator is this engine's BYTE-WISE canonical
 // entity-ID order, a per-engine choice documented per backend and NOT
 // required to be identical across backends (see OrderSpec's doc comment).
-// Ported from internal/domain/search/ordersort.go (sortEntities/lessByKey).
 func LessByOrder(a, b *Entity, specs []OrderSpec) bool {
 	for _, s := range specs {
 		if decided, less := lessByOrderKey(a, b, s); decided {
@@ -40,7 +44,7 @@ func LessByOrder(a, b *Entity, specs []OrderSpec) bool {
 // lessByOrderKey decides ordering for a single key, fully applying direction
 // and nulls-last. decided=false means the two are equal under this key
 // (advance to the next key). A present value always precedes a missing/null
-// one regardless of Desc.
+// one, and an own value one of another kind, regardless of Desc.
 func lessByOrderKey(a, b *Entity, s OrderSpec) (decided, less bool) {
 	av, aok := orderLeafValue(a, s)
 	bv, bok := orderLeafValue(b, s)
@@ -50,19 +54,10 @@ func lessByOrderKey(a, b *Entity, s OrderSpec) (decided, less bool) {
 		}
 		return true, aok // present (aok) sorts first, irrespective of Desc
 	}
-	if av.dated != bv.dated {
-		// A value that is not of the field's date or time type sorts after
-		// those that are, irrespective of Desc.
-		return true, av.dated
+	if av.group != bv.group {
+		return true, av.group < bv.group // irrespective of Desc
 	}
-	var c int
-	if s.Source == SourceMeta && s.Path == "id" {
-		// Entity-ID ordering is the engine's canonical byte-wise order, not
-		// a Kind-selected comparison: Kind is ignored for this path.
-		c = bytes.Compare([]byte(av.r.String()), []byte(bv.r.String()))
-	} else {
-		c = compareOrderValues(av, bv, s.Kind)
-	}
+	c := compareOrderValues(av, bv)
 	if c == 0 {
 		return false, false
 	}
@@ -72,29 +67,80 @@ func lessByOrderKey(a, b *Entity, s OrderSpec) (decided, less bool) {
 	return true, c < 0
 }
 
-// orderValue is one present sort key: a date or time at full precision when
-// dated, else the JSON value r.
+// orderGroup is where a present value sorts under a spec: the class's own
+// values first, then the values of another kind, one group per JSON kind.
+type orderGroup int
+
+const (
+	groupOwn       orderGroup = iota // the class's own values
+	groupNumber                      // numbers under another class
+	groupString                      // strings under another class
+	groupBool                        // booleans under another class
+	groupComposite                   // objects and arrays, which tie
+)
+
+// orderValue is one present sort key: its group, and the value it compares
+// by, which kind says.
 type orderValue struct {
-	r     gjson.Result
+	group orderGroup
+	kind  orderValueKind
 	at    time.Time
-	dated bool
+	num   float64
+	str   string
+	b     bool
 }
 
-// compareOrderValues returns -1/0/1 for two present values, both dated or
-// neither. Dates compare chronologically, with nothing cut; other values
-// compare under the ordering class.
-func compareOrderValues(av, bv orderValue, kind OrderKind) int {
-	if av.dated {
+// orderValueKind is what an orderValue compares by.
+type orderValueKind int
+
+const (
+	byInstant orderValueKind = iota
+	byNumber
+	byBytes
+	byBool
+	byNothing
+)
+
+// compareOrderValues returns -1/0/1 for two present values of one group, which
+// compare by one kind.
+func compareOrderValues(av, bv orderValue) int {
+	switch av.kind {
+	case byInstant:
 		return av.at.Compare(bv.at)
+	case byNumber:
+		return cmpOrderFloat(av.num, bv.num)
+	case byBytes:
+		return strings.Compare(av.str, bv.str)
+	case byBool:
+		return cmpOrderBool(av.b, bv.b)
+	default: // objects and arrays
+		return 0
 	}
-	switch kind {
-	case OrderNumeric:
-		return cmpOrderFloat(av.r.Float(), bv.r.Float())
-	case OrderBool:
-		return cmpOrderBool(av.r.Bool(), bv.r.Bool())
-	default: // OrderText, and under OrderTemporal a value that is no date
-		return bytes.Compare([]byte(av.r.String()), []byte(bv.r.String()))
+}
+
+// NumberSortValue is the sort value of a JSON value under [OrderNumeric],
+// given its raw JSON text: for a JSON number, the float64 it stands for
+// ([JSONNumberFloat64]), so +Inf from 2^1024 − 2^970 up, −Inf from
+// −(2^1024 − 2^970) down, +0 (never −0) up to 2^-1075 in magnitude, and
+// otherwise the nearest float64; ok is false for any other value, which has
+// no number to sort by. Every backend's numeric sort key gives this value for
+// a stored number.
+func NumberSortValue(raw string) (float64, bool) {
+	raw = strings.Trim(raw, " \t\n\r")
+	// A JSON value that starts with a minus sign or a digit is a number.
+	if raw == "" || raw[0] != '-' && (raw[0] < '0' || raw[0] > '9') || !gjson.Valid(raw) {
+		return 0, false
 	}
+	return numberSortValue(raw), true
+}
+
+// numberSortValue is [NumberSortValue] of literal, a JSON number.
+func numberSortValue(literal string) float64 {
+	x := JSONNumberFloat64(literal)
+	if x == 0 {
+		return 0 // one zero: a SQL numeric has no negative zero
+	}
+	return x
 }
 
 // orderLeafValue resolves s.Path against e.Data through [ParseFilterPath] and
@@ -103,8 +149,10 @@ func compareOrderValues(av, bv orderValue, kind OrderKind) int {
 // all-digit segment against an ARRAY receiver as a positional index. A sort
 // key never carries a subscript (see the plugin validators that reject one on
 // an OrderSpec), so this is always a 0-or-1-value resolution: absent, or the
-// single value the path names. Under OrderTemporal a stored string of the
-// field's date or time type (s.Type) is read as that type.
+// single value the path names. The value's group and key follow
+// [LessByOrder]: a stored number is read as its [NumberSortValue], and under
+// OrderTemporal a stored string of the field's date or time type (s.Type) as
+// that type.
 func orderLeafValue(e *Entity, s OrderSpec) (orderValue, bool) {
 	if s.Source == SourceMeta {
 		return orderMetaLeaf(e, s.Path)
@@ -130,20 +178,38 @@ func orderLeafValue(e *Entity, s OrderSpec) (orderValue, bool) {
 		return orderValue{}, false
 	}
 	r := results[0]
-	if !r.Exists() || r.Type == gjson.Null {
+	switch r.Type {
+	case gjson.Number:
+		return orderValue{group: strayUnless(s.Kind == OrderNumeric, groupNumber), kind: byNumber, num: numberSortValue(r.Raw)}, true
+	case gjson.String:
+		if s.Kind == OrderTemporal {
+			if tv, ok := ParseTemporalSubtype(r.Str, s.Type); ok {
+				return orderValue{group: groupOwn, kind: byInstant, at: tv.At()}, true
+			}
+		}
+		return orderValue{group: strayUnless(s.Kind == OrderText, groupString), kind: byBytes, str: r.Str}, true
+	case gjson.True, gjson.False:
+		return orderValue{group: strayUnless(s.Kind == OrderBool, groupBool), kind: byBool, b: r.Type == gjson.True}, true
+	case gjson.JSON:
+		return orderValue{group: groupComposite, kind: byNothing}, true
+	default: // absent, or JSON null
 		return orderValue{}, false
 	}
-	if s.Kind == OrderTemporal && r.Type == gjson.String {
-		if tv, ok := ParseTemporalSubtype(r.Str, s.Type); ok {
-			return orderValue{at: tv.At(), dated: true}, true
-		}
-	}
-	return orderValue{r: r}, true
 }
 
+// strayUnless is groupOwn when own holds, and otherwise the stray group g.
+func strayUnless(own bool, g orderGroup) orderGroup {
+	if own {
+		return groupOwn
+	}
+	return g
+}
+
+// orderMetaLeaf is the sort key of a meta field, which holds values of its own
+// type only. The id compares by its bytes whatever the Kind.
 func orderMetaLeaf(e *Entity, path string) (orderValue, bool) {
 	text := func(s string) (orderValue, bool) {
-		return orderValue{r: gjson.Result{Type: gjson.String, Str: s}}, s != ""
+		return orderValue{kind: byBytes, str: s}, s != ""
 	}
 	switch path {
 	case "state":
@@ -169,7 +235,7 @@ func orderTime(t time.Time) (orderValue, bool) {
 	if t.IsZero() {
 		return orderValue{}, false
 	}
-	return orderValue{at: t, dated: true}, true
+	return orderValue{kind: byInstant, at: t}, true
 }
 
 func cmpOrderFloat(a, b float64) int {

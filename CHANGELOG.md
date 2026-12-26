@@ -14,6 +14,41 @@ MAINTAINING.md.
 
 ### Breaking
 
+- **Every sort class orders its own values first and every other value after
+  them, grouped by JSON kind.** `LessByOrder` orders a data field under any
+  class by one rule. The class's own values come first, by its key: under
+  `OrderNumeric` the numbers by `NumberSortValue` (the float64 the literal
+  stands for, `JSONNumberFloat64`: ±Inf from 2^1024 − 2^970 in magnitude up,
+  +0 up to 2^-1075, never −0), under `OrderText` the strings by their bytes,
+  under `OrderBool` the booleans false before true, and under `OrderTemporal`
+  the strings that parse as the spec's type, by instant. Two own values equal
+  on the key tie (`5` and `5.0`, two spellings of one date). Every other
+  present value follows, grouped by kind in a fixed order: numbers by
+  `NumberSortValue`, strings by bytes, booleans false before true, then
+  objects and arrays, which tie. The groups keep their order in both
+  directions, Desc applies inside each group, and absent and null values come
+  last. What changes: under `OrderNumeric` a value that is no number was read
+  by gjson's `Float()` (a string through Go's float grammar, `"NaN"` as NaN,
+  which compared equal to every number, so the order depended on the input),
+  and a few long literals were misread (`0.<100000 zeros>25e100001` as 0, not
+  2.5); under `OrderBool` a value that is no boolean was read by gjson's
+  `Bool()` (the string `"true"` as true, a non-zero number as true); under
+  `OrderText` and `OrderTemporal` the other values ordered by their text, so a
+  number sat among the strings. Only a sort on an out-of-date schema meets
+  such values. The change is observable to every store: its sort has to give
+  this order for every class, which `SortSoundness` checks; a store that
+  orders with `LessByOrder` (an in-memory sort, a merge of a transaction's own
+  writes) gives it with no change.
+
+- **`LeafView.ParsesStoredText` is true only for a UUID condition on a data
+  field.** A date or time condition on a data field is no longer marked: a
+  planner that kept every leaf it marks for the kernel is now asked to render
+  date and time conditions, which it pushes over a date key that reads each
+  stored string as `ParseTemporalSubtype` does (see "Which way a query may err"
+  on `LeafView`). `ParseTemporalSubtype(s, T)` succeeds only for a string
+  `ClassifyTemporalString` types as T, so such a key selects exactly the
+  stored values of type T.
+
 - **Unique keys compare dates by value; `UniqueKey.DateTypes` is required.**
   A claim token follows the value's type, as an EQUALS condition does: a
   string that is a date or time of a type the key records for its field is
@@ -235,6 +270,32 @@ MAINTAINING.md.
   evaluator or comparator of the store's own, and run the suite.
 
 ### Added
+
+- **`NumberSortValue`, the sort value of a stored number**, under
+  `OrderNumeric` and among the values of another kind under every other class,
+  for a backend's numeric sort key to reproduce.
+
+- **`spitest.SortSoundness` and `spitest.SortHarness`.** The suite stores
+  numbers at the edges of their sort value, dates and times of every type in
+  several spellings, text, booleans, null and absent values, sorts them with
+  `Search` under every ordering class in both directions, with a limit above
+  the rows and one equal to them, and compares each answer with `LessByOrder`,
+  values of another kind included;
+  with `InTx` it does so inside a transaction that has written, changed and
+  deleted rows. It is not part of `StoreFactoryConformance`: a plugin calls it
+  from a test of its own. `spitest.SortNumbers` and
+  `spitest.PushdownStoredStrings` return the corpus's sort numbers and stored
+  strings for a plugin's own tests of its sort and date keys.
+
+- **Pushdown corpus: dates in entity data.** Every date and time type gains the
+  years 0000 and 9999, values before 1970, the spellings the kernel reads as
+  one value (a one-digit hour, `,` for `.`, fractions of 1 to 10 digits, `Z`,
+  `+00:00` and `-00:00`, offsets of 24 hours and of minute 60, a zoned
+  date-time without seconds), 29 February of leap years and instants whose UTC
+  year leaves 0000 to 9999; the stored text gains the near misses (an invalid
+  day, 29 February of a common year, hour 24, minute or second 60, `+0100`,
+  lower-case `t` and `z`). New named cases `DateKeyMixedField`,
+  `DateKeyTwoDateTypes` and `DateKeyNonStrings`.
 
 - **`PlanKeyLookup` and `SearchOptions.UniqueKeys`: a search may find its
   rows through a unique key's claims.** The engine passes the model's keys in

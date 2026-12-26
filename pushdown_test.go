@@ -404,16 +404,22 @@ func TestPlanPushdown_LeafView_TextIsTyped(t *testing.T) {
 	}
 }
 
-func TestLeafView_ParsesStoredText(t *testing.T) {
+// ParsesStoredText marks the one leaf no backend pushes: a UUID condition on a
+// data field. A date or time condition compares values too, and is pushed over
+// a key that reads the stored text as the kernel does.
+func TestParsesStoredText_OnlyUUID(t *testing.T) {
 	const id = "7d444840-9dc0-11d1-b245-5ffdce74fad2"
 	cases := []struct {
 		name   string
 		filter Filter
 		want   bool
 	}{
-		{"temporal comparison", dataLeaf(FilterGt, "2024-01-01", LocalDate), true},
-		{"temporal range", rangeLeaf(FilterBetween, "2024-01-01", "2024-01-02", LocalDate), true},
 		{"uuid", dataLeaf(FilterEq, id, UUIDType), true},
+		{"uuid beside a date type", dataLeaf(FilterEq, id, UUIDType, LocalDate), true},
+		{"temporal comparison", dataLeaf(FilterGt, "2024-01-01", LocalDate), false},
+		{"temporal equality", dataLeaf(FilterEq, "2024-01-01T00:00:00Z", ZonedDateTime), false},
+		{"temporal range", rangeLeaf(FilterBetween, "2024-01-01", "2024-01-02", LocalDate), false},
+		{"temporal comparison beside String", dataLeaf(FilterGt, "2024-01-01", LocalDate, String), false},
 		{"uuid-shaped text beside a string is a String condition", dataLeaf(FilterEq, id, String, UUIDType), false},
 		{"plain string on a temporal or string field", dataLeaf(FilterEq, "abc", ZonedDateTime, String), false},
 		{"plain string on a uuid or string field", dataLeaf(FilterEq, "abc", UUIDType, String), false},

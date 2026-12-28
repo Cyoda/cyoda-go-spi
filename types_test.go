@@ -484,6 +484,18 @@ func TestProcessorConfig_Idempotent_RoundTrips(t *testing.T) {
 	}
 }
 
+// An absent attachEntity means true to an importer, so a false must be in the
+// document.
+func TestProcessorConfig_AttachEntity_FalseIsWritten(t *testing.T) {
+	bs, err := json.Marshal(ProcessorConfig{AttachEntity: false})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if want := `{"attachEntity":false}`; string(bs) != want {
+		t.Errorf("marshal = %s, want %s", bs, want)
+	}
+}
+
 func TestScheduleFunction_RetryPolicy_RoundTrips(t *testing.T) {
 	fn := ScheduleFunction{
 		Name: "computeFire", ResultKind: "Schedule",

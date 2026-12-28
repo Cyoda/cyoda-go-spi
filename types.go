@@ -250,7 +250,9 @@ type ProcessorDefinition struct {
 
 // ProcessorConfig holds configuration for a processor.
 type ProcessorConfig struct {
-	AttachEntity         bool   `json:"attachEntity,omitempty"`
+	// AttachEntity is written also when false: an importer reads an absent
+	// attachEntity as true.
+	AttachEntity         bool   `json:"attachEntity"`
 	CalculationNodesTags string `json:"calculationNodesTags,omitempty"`
 	ResponseTimeoutMs    int64  `json:"responseTimeoutMs,omitempty"`
 	RetryPolicy          string `json:"retryPolicy,omitempty"`

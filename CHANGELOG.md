@@ -381,6 +381,15 @@ MAINTAINING.md.
   and the filters built from it. `spitest.PushdownStoredNumbers` returns the
   corpus's numbers.
 
+### Fixed
+
+- **`ProcessorConfig` left `attachEntity` out of the document when it was
+  `false`.** An importer reads an absent `attachEntity` as `true`, so a
+  workflow exported and imported again sent the entity payload to a processor
+  configured not to receive it. `attachEntity` is now always written, as
+  `ScheduleFunction` already does. Reading is unchanged: an absent key and
+  `false` decode alike, so stored workflows need no migration.
+
 ## [0.9.1] - 2026-11-24
 
 ### Breaking

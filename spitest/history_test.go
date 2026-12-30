@@ -262,7 +262,7 @@ func (f *historyStub) commit(ctx context.Context, staged map[string]*spi.Entity)
 	for id, e := range staged {
 		history := f.stored[tenant][id]
 		e.Meta.LastModifiedDate, e.Meta.CreationDate = at, at
-		if n := len(history); n > 0 && !(f.wrong.redatesRecreated && history[n-1].Meta.ChangeType == "DELETED") {
+		if n := len(history); n > 0 && (!f.wrong.redatesRecreated || history[n-1].Meta.ChangeType != "DELETED") {
 			e.Meta.CreationDate = history[n-1].Meta.CreationDate
 		}
 		e.Meta.ChangeUser = fmt.Sprintf("%09d", f.commits)

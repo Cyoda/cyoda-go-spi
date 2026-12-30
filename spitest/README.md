@@ -23,6 +23,29 @@ assertion. That is a conformant result, not a gap. Do not add a
 any `Skip` key that never matched as an error, so the entry would fail
 your run.
 
+## Reads over a history
+
+The `History` group of `StoreFactoryConformance` writes a random history
+through your store: creates, updates, deletes and recreates, inside and outside
+transactions, several entities or several writes of one entity to a
+transaction, savepoint rollbacks, two versions of one model, and two tenants
+with the same entity ids. It records what it wrote and computes from the
+record what each read has to return.
+
+- `History/AsAt/<reader>` reads at every commit instant, one microsecond before
+  each, and before and after the whole history. The readers are `GetAsAt`,
+  `GetPage`, `Count`, `CountByState`, `Iterate`, `Search` and, if your store
+  implements it, `GroupedAggregate`, which may decline a request. The case
+  `Versions` compares the version metadata of every entity.
+- `History/InTx/<reader>` reads the current state inside a transaction that has
+  writes of its own, after later commits outside it. It has to be the state at
+  `Begin` with the transaction's writes over it.
+
+The instants are the ones your store reports, so it may keep fewer digits than
+nanoseconds. An instant one microsecond before a reported one has to exclude
+that commit. The random choices have fixed seeds, which the run logs and every
+failure names.
+
 ## Pushed search predicates
 
 A backend that evaluates part of a filter in its own query language can lose

@@ -219,6 +219,7 @@ func StoreFactoryConformance(t *testing.T, h Harness) {
 	t.Run("Searcher", func(t *testing.T) { runSearcherSuite(t, h, tracker) })
 	t.Run("Iterable", func(t *testing.T) { runIterableSuite(t, h, tracker) })
 	t.Run("GroupedAggregator", func(t *testing.T) { runGroupedAggregatorSuite(t, h, tracker) })
+	t.Run("History", func(t *testing.T) { runHistorySuite(t, h, tracker) })
 	t.Run("Coordination", func(t *testing.T) { runCoordinationSuite(t, h, tracker) })
 	t.Run("Unique", func(t *testing.T) { runUniqueSuite(t, h, tracker) })
 	t.Run("UniqueSearch", func(t *testing.T) { runUniqueSearchSuite(t, h, tracker) })

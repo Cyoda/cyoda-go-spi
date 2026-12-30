@@ -271,6 +271,17 @@ MAINTAINING.md.
 
 ### Added
 
+- **`spitest` `History` group: every read over a random history against a
+  reference.** The group writes a reproducible history through the store and
+  computes from its own record what each read has to return.
+  `History/AsAt/*` compares `GetAsAt`, `GetPage`, `Count`, `CountByState`,
+  `Iterate`, `Search` and `GroupedAggregate` (which may decline) at every
+  commit instant, one microsecond before each, and before and after them all;
+  `History/AsAt/Versions` compares `GetVersionMetadata`. `History/InTx/*`
+  compares the model-wide reads inside a transaction that has writes of its
+  own while later commits land outside it. It is part of
+  `StoreFactoryConformance`, so a backend runs it with no change.
+
 - **`NumberSortValue`, the sort value of a stored number**, under
   `OrderNumeric` and among the values of another kind under every other class,
   for a backend's numeric sort key to reproduce.
